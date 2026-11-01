@@ -1,0 +1,499 @@
+import dotenv from "dotenv";
+dotenv.config();
+
+import express from "express";
+import path from "path";
+import multer from "multer";
+import { createServer as createViteServer } from "vite";
+import fs from "fs";
+import dns from "dns";
+import axios from "axios";
+import FormData from "form-data";
+
+// Force Node to prioritize IPv4 over IPv6 when resolving hostnames,
+// resolving getaddrinfo ENOTFOUND issues in sandboxed container runtimes.
+dns.setDefaultResultOrder("ipv4first");
+
+// Initialize express app
+const app = express();
+const PORT = 3000;
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Setup multer for memory storage (for receiving image files)
+const storage = multer.memoryStorage();
+const upload = multer({ 
+  storage,
+  limits: {
+    fileSize: 10 * 1024 * 1024 // 10MB limit
+  }
+});
+
+// A system to manage multiple Hugging Face API keys
+class KeyManager {
+  private keys: string[] = [];
+  private currentIdx = 0;
+  private requestsPerKey: Record<string, number> = {};
+  private readonly MAX_REQUESTS_PER_KEY = 25; // Switch after ~25 requests
+
+  constructor() {
+    this.refreshKeys();
+  }
+
+  private refreshKeys() {
+    const keysStr = process.env.HF_API_KEYS || ""; // e.g., "key1,key2,key3"
+    this.keys = keysStr.split(",").map(k => k.trim()).filter(Boolean);
+    if (this.keys.length > 0) {
+      this.keys.forEach(k => {
+        if (this.requestsPerKey[k] === undefined) {
+          this.requestsPerKey[k] = 0;
+        }
+      });
+    }
+  }
+
+  public getKeysCount(): number {
+    this.refreshKeys();
+    return this.keys.length;
+  }
+
+  public getNextKey(): string | null {
+    this.refreshKeys();
+    if (this.keys.length === 0) return null;
+
+    // Try to find a key that hasn't exceeded the limit
+    let attempts = 0;
+    while (attempts < this.keys.length) {
+      const key = this.keys[this.currentIdx];
+      if (this.requestsPerKey[key] < this.MAX_REQUESTS_PER_KEY) {
+        return key;
+      }
+      // If we are here, current key is maxed out. Try next.
+      this.currentIdx = (this.currentIdx + 1) % this.keys.length;
+      attempts++;
+    }
+
+    // If all keys are maxed out, reset all counts and just return the first one
+    this.keys.forEach(k => this.requestsPerKey[k] = 0);
+    return this.keys[this.currentIdx];
+  }
+
+  public recordUsage(key: string) {
+    if (this.requestsPerKey[key] !== undefined) {
+      this.requestsPerKey[key]++;
+      if (this.requestsPerKey[key] >= this.MAX_REQUESTS_PER_KEY) {
+        // Move to next key immediately after hitting the limit
+        this.currentIdx = (this.currentIdx + 1) % this.keys.length;
+      }
+    }
+  }
+
+  public reportError(key: string) {
+    // If a key fails (e.g., rate limit), mark it as maxed out so we rotate
+    this.requestsPerKey[key] = this.MAX_REQUESTS_PER_KEY;
+    this.currentIdx = (this.currentIdx + 1) % this.keys.length;
+  }
+}
+
+const keyManager = new KeyManager();
+
+const DEFAULT_BACKENDS = [
+  "https://xero-multibackned-03.onrender.com/",
+  "https://xero-multibackned-02.onrender.com/",
+  "https://xero-multibackned-01.onrender.com/",
+  "https://xero-multibackned-9.onrender.com/",
+  "https://xero-multibackned-8.onrender.com/",
+  "https://xero-multibackned-7.onrender.com/",
+  "https://xero-multibackned-6.onrender.com/",
+  "https://xero-multibackned-5.onrender.com/",
+  "https://xero-multibackned-4.onrender.com/",
+  "https://xero-multibackned-3.onrender.com/",
+  "https://xero-multibackned-2.onrender.com/",
+  "https://xero-multibackned.onrender.com/"
+];
+
+function getMultiDownloadBackends(): string[] {
+  const envVal = process.env.MULTI_DOWNLOAD_BACKENDS;
+  if (envVal) {
+    return envVal.split(",").map(url => url.trim()).filter(Boolean);
+  }
+  return DEFAULT_BACKENDS;
+}
+
+app.get("/api/health", (req, res) => {
+  res.json({ status: "ok", backend: "https://api.xero-backnode1.de5.net" });
+});
+
+const FASTAPI_BASE_URL = "https://api.xero-backnode1.de5.net";
+
+// 1. Multi Downloader proxy to live FastAPI backend
+app.post("/api/download", upload.none(), async (req, res) => {
+  try {
+    const url = req.body?.url;
+    const type = req.body?.type || "video";
+
+    if (!url) {
+      return res.status(400).json({ detail: "Missing required parameter 'url'." });
+    }
+
+    const trimmedUrl = String(url).trim();
+    const form = new FormData();
+    form.append("url", trimmedUrl);
+    form.append("type", type);
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/download`, form, {
+      headers: form.getHeaders(),
+      responseType: "stream",
+      timeout: 120000,
+    });
+
+    const contentType = response.headers["content-type"] ? String(response.headers["content-type"]) : "video/mp4";
+    res.setHeader("Content-Type", contentType);
+    if (response.headers["content-disposition"]) {
+      res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
+    }
+    response.data.pipe(res);
+  } catch (err: any) {
+    const status = err.response?.status || 500;
+    let detail = err.message;
+    if (err.response?.data) {
+      try {
+        if (typeof err.response.data.pipe === "function") {
+          const chunks: any[] = [];
+          for await (const chunk of err.response.data) chunks.push(chunk);
+          detail = Buffer.concat(chunks).toString("utf8");
+        } else {
+          detail = err.response.data.toString();
+        }
+      } catch {
+        detail = err.message;
+      }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
+// 2. Background Remover proxy to live FastAPI backend
+app.post("/api/remove-bg", (req, res, next) => {
+  upload.any()(req, res, (err) => {
+    if (err) return res.status(400).json({ detail: err.message });
+    next();
+  });
+}, async (req, res) => {
+  try {
+    const files = req.files as Express.Multer.File[] | undefined;
+    const file = files && files.length > 0 ? files[0] : (req as any).file;
+
+    if (!file) {
+      return res.status(400).json({ detail: "No image file provided. Please provide a 'file' parameter." });
+    }
+
+    const form = new FormData();
+    form.append("file", file.buffer, {
+      filename: file.originalname || "image.png",
+      contentType: file.mimetype || "image/png",
+    });
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/remove-bg`, form, {
+      headers: form.getHeaders(),
+      responseType: "stream",
+      timeout: 120000,
+    });
+
+    const contentType = response.headers["content-type"] ? String(response.headers["content-type"]) : "image/png";
+    res.setHeader("Content-Type", contentType);
+    if (response.headers["content-disposition"]) {
+      res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
+    }
+    response.data.pipe(res);
+  } catch (err: any) {
+    const status = err.response?.status || 500;
+    let detail = err.message;
+    if (err.response?.data) {
+      try {
+        if (typeof err.response.data.pipe === "function") {
+          const chunks: any[] = [];
+          for await (const chunk of err.response.data) chunks.push(chunk);
+          detail = Buffer.concat(chunks).toString("utf8");
+        } else {
+          detail = err.response.data.toString();
+        }
+      } catch {
+        detail = err.message;
+      }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
+// 3. Resolution Upscaler proxy to live FastAPI backend
+app.post("/api/upscale", (req, res, next) => {
+  upload.any()(req, res, (err) => {
+    if (err) return res.status(400).json({ detail: err.message });
+    next();
+  });
+}, async (req, res) => {
+  try {
+    const files = req.files as Express.Multer.File[] | undefined;
+    const file = files && files.length > 0 ? files[0] : (req as any).file;
+
+    if (!file) {
+      return res.status(400).json({ detail: "No image file provided. Please provide a 'file' parameter." });
+    }
+
+    const targetWidth = req.body?.target_width ? parseInt(String(req.body.target_width), 10) : 1920;
+    const form = new FormData();
+    form.append("file", file.buffer, {
+      filename: file.originalname || "image.png",
+      contentType: file.mimetype || "image/jpeg",
+    });
+    form.append("target_width", String(targetWidth));
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/upscale`, form, {
+      headers: form.getHeaders(),
+      responseType: "stream",
+      timeout: 120000,
+    });
+
+    const contentType = response.headers["content-type"] ? String(response.headers["content-type"]) : "image/jpeg";
+    res.setHeader("Content-Type", contentType);
+    if (response.headers["content-disposition"]) {
+      res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
+    }
+    response.data.pipe(res);
+  } catch (err: any) {
+    const status = err.response?.status || 500;
+    let detail = err.message;
+    if (err.response?.data) {
+      try {
+        if (typeof err.response.data.pipe === "function") {
+          const chunks: any[] = [];
+          for await (const chunk of err.response.data) chunks.push(chunk);
+          detail = Buffer.concat(chunks).toString("utf8");
+        } else {
+          detail = err.response.data.toString();
+        }
+      } catch {
+        detail = err.message;
+      }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
+// The endpoint for multi social media downloader with 12 sequential failovers & client-driven reporting
+app.post("/api/multi-download", async (req, res) => {
+  try {
+    const { url, type } = req.body;
+    if (!url) {
+      return res.status(400).json({ error: "Missing required parameter 'url'." });
+    }
+
+    const rawIndex = req.body.index !== undefined ? req.body.index : req.query.backendIndex;
+    const index = rawIndex !== undefined && rawIndex !== null ? parseInt(String(rawIndex), 10) : undefined;
+    const trimmedUrl = String(url).trim();
+    const backends = getMultiDownloadBackends();
+    const downloadType = type || "video";
+
+    // If a specific index is requested, try ONLY that backend URL.
+    // This allows the client-side to do step-by-step progress/failover reporting!
+    if (typeof index === "number" && !isNaN(index) && index >= 0 && index < backends.length) {
+      const targetBackend = backends[index];
+      console.log(`[MultiDownloader] Client-driven attempt on index ${index}: ${targetBackend}`);
+      
+      try {
+        const response = await axios.post(`${targetBackend.replace(/\/$/, "")}/download`, {
+          url: trimmedUrl,
+          type: downloadType
+        }, {
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+          },
+          timeout: 60000, // 60 seconds timeout
+          responseType: "stream"
+        });
+
+        // Set content headers from backend response
+        const contentType = String(response.headers["content-type"] || "application/octet-stream");
+        res.setHeader("Content-Type", contentType);
+        
+        if (response.headers["content-disposition"]) {
+          res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
+        } else {
+          const extension = downloadType === "audio" ? "mp3" : "mp4";
+          res.setHeader("Content-Disposition", `attachment; filename="download.${extension}"`);
+        }
+
+        // Pipe the stream to response
+        response.data.pipe(res);
+        return;
+      } catch (err: any) {
+        let errDetails = err.message;
+        if (err.response && err.response.data && typeof err.response.data.on === "function") {
+          try {
+            const chunks: any[] = [];
+            for await (const chunk of err.response.data) {
+              chunks.push(chunk);
+            }
+            const buffer = Buffer.concat(chunks);
+            const text = buffer.toString("utf8");
+            errDetails = text || err.message;
+          } catch (e) {
+            console.error("[MultiDownloader] Failed to read error stream:", e);
+          }
+        }
+        console.error(`[MultiDownloader] Client-driven index ${index} failed:`, err.response?.status, errDetails);
+        const errStatus = err.response?.status || 502;
+        return res.status(errStatus).json({ 
+          error: `Backend index ${index} failed.`, 
+          details: errDetails,
+          backendIndex: index
+        });
+      }
+    }
+
+    // Server-side failover loop fallback (if index is not provided)
+    let lastError: any = null;
+    for (let i = 0; i < backends.length; i++) {
+      const backendUrl = backends[i];
+      console.log(`[MultiDownloader] Server-driven attempt ${i + 1}/${backends.length}: ${backendUrl}`);
+      try {
+        const response = await axios.post(`${backendUrl.replace(/\/$/, "")}/download`, {
+          url: trimmedUrl,
+          type: downloadType
+        }, {
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+          },
+          timeout: 60000,
+          responseType: "stream"
+        });
+
+        if (response.status === 200) {
+          console.log(`[MultiDownloader] Server-driven attempt ${i + 1} Succeeded!`);
+          const contentType = String(response.headers["content-type"] || "application/octet-stream");
+          res.setHeader("Content-Type", contentType);
+          if (response.headers["content-disposition"]) {
+            res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
+          } else {
+            const extension = downloadType === "audio" ? "mp3" : "mp4";
+            res.setHeader("Content-Disposition", `attachment; filename="download.${extension}"`);
+          }
+          response.data.pipe(res);
+          return;
+        }
+      } catch (err: any) {
+        console.warn(`[MultiDownloader] Server-driven attempt ${i + 1} failed: ${err.message}`);
+        lastError = err;
+      }
+    }
+
+    // All failed
+    return res.status(503).json({
+      error: "All servers busy/unavailable",
+      details: lastError?.message || "All 12 attempts returned error or timed out."
+    });
+
+  } catch (error: any) {
+    console.error("[MultiDownloader] Server error:", error);
+    return res.status(500).json({ error: "Internal Server Error", details: error.message });
+  }
+});
+
+// The endpoint for background removal (maintains secure server-side execution with key rotation + retry fallback)
+app.post("/api/remove-bg", upload.single("image"), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: "No image file provided" });
+    }
+
+    const maxAttempts = Math.max(1, keyManager.getKeysCount());
+    let lastError: any = null;
+
+    // Try rotating keys if any calls fail due to limits or server errors
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const hfKey = keyManager.getNextKey();
+      if (!hfKey) {
+        return res.status(500).json({ error: "HF_API_KEYS not configured on server" });
+      }
+
+      keyManager.recordUsage(hfKey);
+
+      // Bria AI's RMBG-1.4 model via HF Inference API
+      const MODEL_URL = "https://api-inference.huggingface.co/models/briaai/RMBG-1.4"; // High-quality HD background removal Model
+      
+      try {
+        const response = await axios.post(MODEL_URL, req.file.buffer, {
+          headers: {
+            "Authorization": `Bearer ${hfKey}`,
+            "Content-Type": req.file.mimetype,
+            // Ensure that HF knows we're waiting for completion if pipeline is loading
+            "x-wait-for-model": "true", 
+          },
+          responseType: "arraybuffer",
+          timeout: 45000 // 45 seconds timeout for high-res images
+        });
+
+        // The output is an image buffer
+        const imageBuffer = Buffer.from(response.data);
+
+        // Set correct headers for image response
+        res.setHeader("Content-Type", "image/png");
+        res.setHeader("Content-Disposition", "attachment; filename=\"bg-removed.png\"");
+        return res.send(imageBuffer);
+
+      } catch (error: any) {
+        lastError = error;
+        const status = error.response?.status;
+        const errMsg = error.response?.data
+          ? Buffer.from(error.response.data).toString()
+          : error.message;
+
+        console.error(`HF Key [${hfKey.substring(0, 8)}...] failed:`, status, errMsg);
+        
+        // Report error/limit reached to Key Manager so we bypass it immediately next time
+        keyManager.reportError(hfKey);
+      }
+    }
+
+    // All configured keys failed
+    const finalStatus = lastError.response?.status || 500;
+    const finalErrMsg = lastError.response?.data 
+      ? Buffer.from(lastError.response.data).toString()
+      : lastError.message;
+
+    return res.status(finalStatus).json({ 
+      error: `Hugging Face API request failed across all keys.`,
+      details: finalErrMsg 
+    });
+
+  } catch (error: any) {
+    console.error("Internal Server Error processing image:", error);
+    res.status(500).json({ error: "Internal Server Error", details: error.message });
+  }
+});
+
+async function startServer() {
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+startServer();
