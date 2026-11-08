@@ -22,7 +22,7 @@ export interface ImageProcessResponse {
 /**
  * Helper to trigger automatic file download in the browser
  */
-export function triggerBrowserDownload(blob: Blob, fileName: string): void {
+export function triggerBrowserDownload(blob: Blob, fileName: string = "video.mp4"): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.style.display = "none";
@@ -61,81 +61,259 @@ function extractFilename(dispositionHeader: string | null, fallback: string): st
   return fallback;
 }
 
+export class DownloadApiError extends Error {
+  public isYouTubeBotCheck: boolean;
+  public isAgeRestricted: boolean;
+  public isRateLimited: boolean;
+  public isPrivateOrRemoved: boolean;
+  public rawDetail: string;
+  public userTitle: string;
+  public userMessage: string;
+  public videoId?: string;
+  public platform?: string;
+  public resolutionTip?: string;
+
+  constructor(message: string, info: {
+    isYouTubeBotCheck?: boolean;
+    isAgeRestricted?: boolean;
+    isRateLimited?: boolean;
+    isPrivateOrRemoved?: boolean;
+    rawDetail?: string;
+    userTitle?: string;
+    userMessage?: string;
+    videoId?: string;
+    platform?: string;
+    resolutionTip?: string;
+  }) {
+    super(message);
+    this.name = "DownloadApiError";
+    this.isYouTubeBotCheck = !!info.isYouTubeBotCheck;
+    this.isAgeRestricted = !!info.isAgeRestricted;
+    this.isRateLimited = !!info.isRateLimited;
+    this.isPrivateOrRemoved = !!info.isPrivateOrRemoved;
+    this.rawDetail = info.rawDetail || message;
+    this.userTitle = info.userTitle || "Download Error";
+    this.userMessage = info.userMessage || message;
+    this.videoId = info.videoId;
+    this.platform = info.platform;
+    this.resolutionTip = info.resolutionTip;
+  }
+}
+
+/**
+ * Extracts YouTube 11-character video ID from a URL or yt-dlp error text
+ */
+export function extractYouTubeId(urlOrText: string): string | null {
+  if (!urlOrText) return null;
+  const ytdlpMatch = urlOrText.match(/\[youtube\]\s+([a-zA-Z0-9_-]{11}):/);
+  if (ytdlpMatch && ytdlpMatch[1]) return ytdlpMatch[1];
+
+  const watchMatch = urlOrText.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+  if (watchMatch && watchMatch[1]) return watchMatch[1];
+
+  const shortMatch = urlOrText.match(/(?:youtu\.be\/|shorts\/)([a-zA-Z0-9_-]{11})/);
+  if (shortMatch && shortMatch[1]) return shortMatch[1];
+
+  const embedMatch = urlOrText.match(/embed\/([a-zA-Z0-9_-]{11})/);
+  if (embedMatch && embedMatch[1]) return embedMatch[1];
+
+  return null;
+}
+
+/**
+ * Parses raw server errors, extracting nested JSON strings and identifying platform-specific barriers
+ */
+export function parseDownloadError(raw: any, targetUrl?: string, statusCode?: number): DownloadApiError {
+  let text = "";
+  if (typeof raw === "string") {
+    text = raw;
+  } else if (raw && typeof raw === "object") {
+    text = raw.detail || raw.error || raw.message || JSON.stringify(raw);
+  }
+
+  // Unpack nested JSON strings if present (e.g. {"detail":"..."})
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object") {
+      text = parsed.detail || parsed.error || parsed.message || text;
+    }
+  } catch {
+    // not a JSON string
+  }
+
+  const is403or500 = statusCode === 403 || statusCode === 500 || /403|500/i.test(text);
+  const isYouTubeBotCheck = /sign in to confirm you(?:’|')re not a bot|bot detection|--cookies-from-browser|--cookies/i.test(text);
+  const isAgeRestricted = /sign in to confirm your age|age-restricted|confirm your age/i.test(text);
+  const isPrivateOrRemoved = /private video|video unavailable|this video has been removed|login required/i.test(text);
+  const isRateLimited = /too many requests|rate limit|http 429|429/i.test(text);
+  const isTimedOut = /timed out|timeout|aborterror|abort/i.test(text);
+
+  const videoId = extractYouTubeId(text) || (targetUrl ? extractYouTubeId(targetUrl) : null);
+  const isYouTube = isYouTubeBotCheck || isAgeRestricted || /youtube|youtu\.be/i.test(targetUrl || "") || /\[youtube\]/i.test(text);
+
+  let userTitle = "Download Error";
+  let userMessage = text;
+  let resolutionTip = "";
+
+  // User requirement:
+  // "If the backend returns a 403 or 500 error, display a user-friendly error message (like 'Video unavailable or blocked. Please try another link.')."
+  if (is403or500 || isYouTubeBotCheck || isPrivateOrRemoved || isAgeRestricted) {
+    userTitle = "Video Unavailable or Blocked";
+    userMessage = "Video unavailable or blocked. Please try another link.";
+    resolutionTip = isYouTubeBotCheck
+      ? "YouTube occasionally restricts datacenter servers for specific links. Try downloading from TikTok, Instagram, Twitter/X, Reddit, Vimeo, or test another YouTube video."
+      : "Please ensure the video link is public, accessible, and not age-restricted.";
+  } else if (isTimedOut) {
+    userTitle = "Download Timed Out";
+    userMessage = "The request timed out after 3 minutes. The video may be exceptionally long or large.";
+    resolutionTip = "Try selecting audio-only (MP3) or testing a shorter clip.";
+  } else if (isRateLimited) {
+    userTitle = "Too Many Requests (Rate Limited)";
+    userMessage = "The host server or media platform is temporarily throttling requests. Please wait a moment.";
+    resolutionTip = "Please pause for a few seconds and try downloading again.";
+  } else {
+    // Clean yt-dlp technical prefixes like "Download failed: ERROR: [youtube] "
+    userMessage = text
+      .replace(/^Download failed:\s*/i, "")
+      .replace(/^ERROR:\s*\[[^\]]+\]\s*/i, "")
+      .replace(/https?:\/\/github\.com\/[^\s]+/gi, "")
+      .trim() || "Video unavailable or blocked. Please try another link.";
+  }
+
+  return new DownloadApiError(userMessage, {
+    isYouTubeBotCheck,
+    isAgeRestricted,
+    isRateLimited,
+    isPrivateOrRemoved,
+    rawDetail: text,
+    userTitle,
+    userMessage,
+    videoId: videoId || undefined,
+    platform: isYouTube ? "YouTube" : undefined,
+    resolutionTip,
+  });
+}
+
+const DOWNLOAD_TIMEOUT_MS = 180000; // 180000 ms (3 minutes)
+
+/**
+ * Creates an AbortSignal with a specified timeout (default 180,000 ms = 3 minutes)
+ */
+function createTimeoutController(timeoutMs: number = DOWNLOAD_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Download timed out after ${timeoutMs / 1000} seconds.`));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => clearTimeout(timer),
+  };
+}
+
 /**
  * ENDPOINT 1: Multi Downloader
  * POST https://api.xero-backnode1.de5.net/download
  * Accepts FormData with:
- *   - url (string, required)
+ *   - url (string, required): The YouTube/social media URL
  *   - type (string, optional): "video" or "audio" (default: "video")
+ *   - cookies (string, optional)
  * Returns: file download (MP4 for video, MP3 for audio)
+ * Timeout: 180000 milliseconds (3 minutes)
  */
 export async function downloadMedia(
   url: string,
   type: "video" | "audio" = "video",
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  cookies?: string
 ): Promise<DownloadResponse> {
   const cleanUrl = url.trim();
   if (!cleanUrl) {
-    throw new Error("Please enter a valid media link.");
+    throw new DownloadApiError("Please enter a valid media link.", {
+      userTitle: "Missing Media URL",
+      userMessage: "Please enter or paste a valid video or audio link.",
+    });
   }
 
-  onProgress?.("Connecting to FastAPI backend...");
+  onProgress?.("Downloading... please wait");
 
   const formData = new FormData();
   formData.append("url", cleanUrl);
   formData.append("type", type);
+  if (cookies) {
+    formData.append("cookies", cookies.trim());
+  }
 
   let response: Response | null = null;
-  let lastError = "";
+  let lastErrorRaw: any = "";
+  let lastStatusCode: number | undefined = undefined;
 
-  // 1. First attempt: Direct call to live FastAPI backend
+  // 1. Primary Attempt: Direct POST to https://api.xero-backnode1.de5.net/download with 180000ms timeout
+  const directTimeout = createTimeoutController(DOWNLOAD_TIMEOUT_MS);
   try {
-    onProgress?.(`Contacting live download node: ${FASTAPI_BASE_URL}...`);
+    onProgress?.("Downloading... please wait");
     const directRes = await fetch(`${FASTAPI_BASE_URL}/download`, {
       method: "POST",
       body: formData,
+      signal: directTimeout.signal,
     });
+
+    directTimeout.cleanup();
 
     if (directRes.ok) {
       response = directRes;
     } else {
+      lastStatusCode = directRes.status;
       const errText = await directRes.text().catch(() => "");
-      lastError = errText || `Server responded with HTTP ${directRes.status}`;
+      lastErrorRaw = errText || `Server responded with HTTP ${directRes.status}`;
     }
   } catch (err: any) {
-    // Likely CORS or network error when calling cross-origin directly
-    lastError = err.message || "Direct connection failed";
+    directTimeout.cleanup();
+    // In browsers, network timeouts or cross-origin restrictions can raise "Failed to fetch" / CORS errors
+    lastErrorRaw = err.message || "Failed to fetch";
   }
 
-  // 2. Fallback attempt: Server proxy route to bypass browser CORS / mixed-content restrictions
+  // 2. Seamless fallback: Proxy tunnel through local server route with 180000ms timeout
+  // This bypasses browser CORS / mixed-content blocks when calling cross-origin directly
   if (!response) {
+    const proxyTimeout = createTimeoutController(DOWNLOAD_TIMEOUT_MS);
     try {
-      onProgress?.("Routing through server proxy tunnel...");
+      onProgress?.("Downloading... please wait");
       const proxyRes = await fetch("/api/download", {
         method: "POST",
         body: formData,
+        signal: proxyTimeout.signal,
       });
+
+      proxyTimeout.cleanup();
 
       if (proxyRes.ok) {
         response = proxyRes;
       } else {
+        lastStatusCode = proxyRes.status;
         const errJson = await proxyRes.json().catch(() => ({}));
-        lastError = errJson.detail || errJson.error || lastError || `HTTP ${proxyRes.status}`;
+        if (errJson.statusCode) lastStatusCode = errJson.statusCode;
+        lastErrorRaw = errJson.detail || errJson.rawDetail || errJson.error || lastErrorRaw || `HTTP ${proxyRes.status}`;
       }
     } catch (err: any) {
-      lastError = err.message || lastError;
+      proxyTimeout.cleanup();
+      lastErrorRaw = err.message || lastErrorRaw;
     }
   }
 
   if (!response || !response.ok) {
-    throw new Error(lastError || "Download failed. Please check the link and try again.");
+    throw parseDownloadError(lastErrorRaw, cleanUrl, lastStatusCode);
   }
 
-  onProgress?.("Streaming media bytes to browser...");
+  onProgress?.("Downloading... please wait");
+  
+  // Proper blob handling: Ensure response is treated as a 'blob'
   const blob = await response.blob();
   const contentType = response.headers.get("content-type") || (type === "audio" ? "audio/mpeg" : "video/mp4");
-  const fallbackName = `xero-${Date.now()}.${type === "audio" ? "mp3" : "mp4"}`;
-  const fileName = extractFilename(response.headers.get("content-disposition"), fallbackName);
+  
+  // Fallback filename as requested: "video.mp4" or "audio.mp3"
+  const defaultFallback = type === "audio" ? "audio.mp3" : "video.mp4";
+  const rawFileName = extractFilename(response.headers.get("content-disposition"), defaultFallback);
+  const fileName = rawFileName && rawFileName.includes(".") ? rawFileName : defaultFallback;
 
   return {
     blob,

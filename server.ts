@@ -127,11 +127,12 @@ app.get("/api/health", (req, res) => {
 
 const FASTAPI_BASE_URL = "https://api.xero-backnode1.de5.net";
 
-// 1. Multi Downloader proxy to live FastAPI backend
+// 1. Multi Downloader proxy to live FastAPI backend with fallback & error inspection
 app.post("/api/download", upload.none(), async (req, res) => {
   try {
     const url = req.body?.url;
     const type = req.body?.type || "video";
+    const cookies = req.body?.cookies;
 
     if (!url) {
       return res.status(400).json({ detail: "Missing required parameter 'url'." });
@@ -141,11 +142,14 @@ app.post("/api/download", upload.none(), async (req, res) => {
     const form = new FormData();
     form.append("url", trimmedUrl);
     form.append("type", type);
+    if (cookies) {
+      form.append("cookies", String(cookies).trim());
+    }
 
     const response = await axios.post(`${FASTAPI_BASE_URL}/download`, form, {
       headers: form.getHeaders(),
       responseType: "stream",
-      timeout: 120000,
+      timeout: 180000, // 3 minutes timeout for larger videos
     });
 
     const contentType = response.headers["content-type"] ? String(response.headers["content-type"]) : "video/mp4";
@@ -155,7 +159,7 @@ app.post("/api/download", upload.none(), async (req, res) => {
     }
     response.data.pipe(res);
   } catch (err: any) {
-    const status = err.response?.status || 500;
+    const status = err.response?.status || (err.code === "ECONNABORTED" ? 504 : 500);
     let detail = err.message;
     if (err.response?.data) {
       try {
@@ -170,7 +174,29 @@ app.post("/api/download", upload.none(), async (req, res) => {
         detail = err.message;
       }
     }
-    res.status(status).json({ detail });
+
+    // Unpack nested JSON strings if present (e.g. {"detail":"..."})
+    let parsedDetail = detail;
+    try {
+      const parsed = JSON.parse(detail);
+      if (parsed && typeof parsed === "object") {
+        parsedDetail = parsed.detail || parsed.error || parsed.message || detail;
+      }
+    } catch {
+      // not JSON
+    }
+
+    const isBotCheck = /sign in to confirm you(?:’|')re not a bot|bot detection|--cookies-from-browser|--cookies/i.test(parsedDetail);
+    const isAgeRestricted = /sign in to confirm your age|age-restricted/i.test(parsedDetail);
+
+    res.status(status).json({
+      detail: parsedDetail,
+      rawDetail: detail,
+      statusCode: status,
+      isBotCheck,
+      isAgeRestricted,
+      source: "fastapi-proxy"
+    });
   }
 });
 
