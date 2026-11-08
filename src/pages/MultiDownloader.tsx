@@ -24,6 +24,8 @@ import {
   KeyRound,
   ChevronDown,
   ChevronUp,
+  Clock,
+  User,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 
@@ -33,6 +35,7 @@ import {
   FASTAPI_BASE_URL,
   DownloadApiError,
   parseDownloadError,
+  MediaMetadata,
 } from "../services/api";
 
 interface DownloadHistoryItem {
@@ -83,6 +86,7 @@ export function MultiDownloader() {
     fileName: string;
     contentType: string;
     fileSize?: number;
+    metadata?: MediaMetadata;
     info?: any;
   } | null>(null);
 
@@ -163,6 +167,7 @@ export function MultiDownloader() {
         fileName: result.fileName,
         contentType: result.contentType,
         fileSize: result.fileSize,
+        metadata: result.metadata,
       });
 
       // Automatically trigger browser download
@@ -173,7 +178,7 @@ export function MultiDownloader() {
         url: targetUrl,
         type: downloadType,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        title: result.fileName,
+        title: result.metadata?.title || result.fileName,
       });
 
       setStatus("success");
@@ -419,45 +424,146 @@ export function MultiDownloader() {
                   Downloading media stream from server. Larger 1080p/4K videos can take up to 2–3 minutes. Please wait and do not refresh or close the page.
                 </span>
               </div>
-
-              <div className="text-[11px] font-mono text-center text-[#3B3D4D]">
-                Target endpoint: <span className="font-bold text-[#0B0B14]">https://api.xero-backnode1.de5.net/download</span> (Timeout: 180s)
-              </div>
             </motion.div>
           )}
 
-          {/* Success Download Card */}
+          {/* Success Download Card - YouTube Style Video Preview */}
           {status === "success" && downloadResult && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="p-6 bg-[#C8F751]/20 border-2 border-[#0B0B14] rounded-2xl space-y-5"
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              className="p-5 sm:p-7 bg-white border-2 border-[#0B0B14] rounded-3xl shadow-[8px_8px_0px_#0B0B14] space-y-5"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-[#C8F751] border-2 border-[#0B0B14] shadow-[3px_3px_0px_#0B0B14] flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-6 h-6 text-[#0B0B14] stroke-[2.5]" />
+              {/* Top Status Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#0B0B14]/10">
+                <div className="flex items-center gap-2">
+                  <div className="w-6 h-6 rounded-lg bg-[#C8F751] border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] flex items-center justify-center">
+                    <CheckCircle2 className="w-4 h-4 text-[#0B0B14] stroke-[2.5]" />
+                  </div>
+                  <span className="text-xs font-mono font-black uppercase text-[#0B0B14] tracking-wider">
+                    Download Complete
+                  </span>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-lg sm:text-xl font-extrabold text-[#0B0B14] truncate">
+                <span className="text-xs font-mono font-bold text-[#5B3DF5] bg-[#EEF0F4] px-2.5 py-1 rounded-lg border border-[#0B0B14]">
+                  {downloadType === "audio" ? "MP3 Audio (320kbps)" : "MP4 HD Video"}
+                </span>
+              </div>
+
+              {/* 1. Large Centered Video Thumbnail Preview */}
+              {downloadResult.metadata?.thumbnail ? (
+                <div className="relative w-full aspect-video rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#0B0B14] group">
+                  <img
+                    src={downloadResult.metadata.thumbnail}
+                    alt={downloadResult.metadata.title || "Video Thumbnail"}
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                  {/* Format Pill on Top-Left */}
+                  <div className="absolute top-3 left-3 bg-[#5B3DF5] text-white text-[11px] font-mono font-black px-2.5 py-1 rounded-md border border-white/20 uppercase shadow-sm flex items-center gap-1.5">
+                    {downloadType === "audio" ? <Music className="w-3 h-3" /> : <Film className="w-3 h-3" />}
+                    <span>{downloadType === "audio" ? "Audio Stream" : "Video Stream"}</span>
+                  </div>
+
+                  {/* Duration Pill on Bottom-Right just like YouTube */}
+                  {downloadResult.metadata?.duration && (
+                    <div className="absolute bottom-3 right-3 bg-black/85 text-white text-xs font-mono font-bold px-2.5 py-1 rounded-md backdrop-blur-xs flex items-center gap-1.5 border border-white/20 shadow-sm">
+                      <Clock className="w-3.5 h-3.5 text-[#C8F751]" />
+                      <span>{downloadResult.metadata.duration}</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Fallback stylized banner if no image */
+                <div className="relative w-full aspect-video rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-gradient-to-br from-[#0B0B14] via-[#1A1A2E] to-[#5B3DF5] flex flex-col items-center justify-center p-6 text-white text-center">
+                  <div className="w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center mb-3 shadow-[2px_2px_0px_#C8F751]">
+                    {downloadType === "audio" ? (
+                      <Music className="w-8 h-8 text-[#C8F751]" />
+                    ) : (
+                      <Film className="w-8 h-8 text-[#C8F751]" />
+                    )}
+                  </div>
+                  <p className="text-sm font-mono font-bold text-white/90">
+                    {downloadType === "audio" ? "High-Quality Audio Stream" : "High-Definition Video Stream"}
+                  </p>
+                  {downloadResult.metadata?.duration && (
+                    <div className="absolute bottom-3 right-3 bg-black/85 text-white text-xs font-mono font-bold px-2.5 py-1 rounded-md border border-white/20 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-[#C8F751]" />
+                      <span>{downloadResult.metadata.duration}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 2. Video Title (Bold, below thumbnail) */}
+              <div className="space-y-1.5">
+                <h3 className="text-xl sm:text-2xl font-black text-[#0B0B14] tracking-[-0.03em] leading-snug line-clamp-2">
+                  {downloadResult.metadata?.title || downloadResult.fileName}
+                </h3>
+
+                {/* 3. Duration & Uploader Name (Smaller text) */}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm font-bold text-[#3B3D4D]">
+                  {downloadResult.metadata?.uploader && (
+                    <div className="flex items-center gap-1.5 text-[#0B0B14]">
+                      <span className="w-6 h-6 rounded-full bg-[#5B3DF5] text-white flex items-center justify-center text-[11px] font-bold shrink-0">
+                        {downloadResult.metadata.uploader.charAt(0).toUpperCase()}
+                      </span>
+                      <span className="truncate max-w-[220px] font-extrabold">{downloadResult.metadata.uploader}</span>
+                    </div>
+                  )}
+
+                  {downloadResult.metadata?.uploader && downloadResult.metadata?.duration && (
+                    <span className="text-[#3B3D4D]/35 font-bold">•</span>
+                  )}
+
+                  {downloadResult.metadata?.duration && (
+                    <div className="flex items-center gap-1 font-mono text-xs text-[#3B3D4D]">
+                      <Clock className="w-3.5 h-3.5 text-[#5B3DF5]" />
+                      <span>{downloadResult.metadata.duration}</span>
+                    </div>
+                  )}
+
+                  <span className="text-[#3B3D4D]/35 font-bold">•</span>
+                  <span className="font-mono text-xs text-[#3B3D4D]">Public Stream</span>
+                </div>
+              </div>
+
+              {/* 4. File Size & Format Info Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-3.5 bg-[#EEF0F4] rounded-2xl border-2 border-[#0B0B14]">
+                <div className="space-y-0.5">
+                  <span className="text-[10px] font-mono uppercase font-bold text-[#3B3D4D]">Output Format</span>
+                  <p className="text-xs sm:text-sm font-black text-[#0B0B14] truncate">
+                    {downloadType === "audio" ? "MP3 Audio" : "MP4 Video"}
+                  </p>
+                </div>
+                <div className="space-y-0.5">
+                  <span className="text-[10px] font-mono uppercase font-bold text-[#3B3D4D]">File Size</span>
+                  <p className="text-xs sm:text-sm font-black text-[#0B0B14]">
+                    {downloadResult.fileSize ? `${(downloadResult.fileSize / (1024 * 1024)).toFixed(2)} MB` : "Ready"}
+                  </p>
+                </div>
+                <div className="col-span-2 sm:col-span-1 space-y-0.5">
+                  <span className="text-[10px] font-mono uppercase font-bold text-[#3B3D4D]">Saved As</span>
+                  <p className="text-xs font-mono font-bold text-[#5B3DF5] truncate" title={downloadResult.fileName}>
                     {downloadResult.fileName}
-                  </h3>
-                  <p className="text-xs font-mono text-[#3B3D4D]">
-                    {downloadResult.contentType} • {downloadResult.fileSize ? `${(downloadResult.fileSize / (1024 * 1024)).toFixed(2)} MB • ` : ""}Downloaded automatically
                   </p>
                 </div>
               </div>
 
-              <div className="p-3 bg-white rounded-xl border border-[#0B0B14] text-xs font-mono text-[#0B0B14] flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+              {/* Browser Download Confirmation Note */}
+              <div className="p-3 bg-[#C8F751]/20 rounded-xl border border-[#0B0B14] text-xs font-semibold text-[#0B0B14] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 stroke-[2.5]" />
                 <span>The file download was triggered in your browser. If it did not start, click Save below.</span>
               </div>
 
-              <div className="flex flex-wrap gap-3">
+              {/* 5. Existing Action Buttons */}
+              <div className="flex flex-wrap gap-3 pt-1">
                 {downloadResult.blob && (
                   <button
                     type="button"
                     onClick={() => triggerBrowserDownload(downloadResult.blob!, downloadResult.fileName)}
-                    className="flex-1 min-w-[200px] py-3.5 px-6 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    className="flex-1 min-w-[200px] py-3.5 px-6 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] active:translate-x-[0px] active:translate-y-[0px] transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <DownloadCloud className="w-5 h-5 stroke-[2.5]" />
                     <span>Save {downloadType === "audio" ? "MP3 Audio" : "Video"} Again</span>

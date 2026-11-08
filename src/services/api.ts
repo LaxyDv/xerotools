@@ -5,11 +5,19 @@
 
 export const FASTAPI_BASE_URL = "https://api.xero-backnode1.de5.net";
 
+export interface MediaMetadata {
+  title?: string;
+  thumbnail?: string;
+  duration?: string;
+  uploader?: string;
+}
+
 export interface DownloadResponse {
   blob: Blob;
   fileName: string;
   contentType: string;
   fileSize: number;
+  metadata?: MediaMetadata;
 }
 
 export interface ImageProcessResponse {
@@ -315,11 +323,46 @@ export async function downloadMedia(
   const rawFileName = extractFilename(response.headers.get("content-disposition"), defaultFallback);
   const fileName = rawFileName && rawFileName.includes(".") ? rawFileName : defaultFallback;
 
+  // Helper to safely decode header strings
+  const decodeHeader = (val: string | null): string | undefined => {
+    if (!val) return undefined;
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    try {
+      return decodeURIComponent(trimmed);
+    } catch {
+      return trimmed;
+    }
+  };
+
+  const rawTitle = decodeHeader(response.headers.get("x-video-title"));
+  let rawThumbnail = decodeHeader(response.headers.get("x-video-thumbnail"));
+  const rawDuration = decodeHeader(response.headers.get("x-video-duration"));
+  const rawUploader = decodeHeader(response.headers.get("x-video-uploader"));
+
+  // Fallback YouTube thumbnail if header is missing
+  if (!rawThumbnail) {
+    const ytId = extractYouTubeId(cleanUrl);
+    if (ytId) {
+      rawThumbnail = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+    }
+  }
+
+  const cleanTitle = rawTitle || (rawFileName && rawFileName !== defaultFallback ? rawFileName.replace(/\.[^/.]+$/, "") : undefined);
+
+  const metadata: MediaMetadata = {
+    title: cleanTitle,
+    thumbnail: rawThumbnail,
+    duration: rawDuration,
+    uploader: rawUploader,
+  };
+
   return {
     blob,
     fileName,
     contentType,
     fileSize: blob.size,
+    metadata,
   };
 }
 

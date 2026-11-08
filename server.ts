@@ -157,6 +157,24 @@ app.post("/api/download", upload.none(), async (req, res) => {
     if (response.headers["content-disposition"]) {
       res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
     }
+
+    // Forward video metadata headers sent by backend
+    const metaHeaders = [
+      "x-video-title",
+      "x-video-thumbnail",
+      "x-video-duration",
+      "x-video-uploader"
+    ];
+    for (const headerName of metaHeaders) {
+      if (response.headers[headerName]) {
+        res.setHeader(headerName, String(response.headers[headerName]));
+      }
+    }
+    res.setHeader(
+      "Access-Control-Expose-Headers",
+      "Content-Disposition, Content-Type, X-Video-Title, X-Video-Thumbnail, X-Video-Duration, X-Video-Uploader"
+    );
+
     response.data.pipe(res);
   } catch (err: any) {
     const status = err.response?.status || (err.code === "ECONNABORTED" ? 504 : 500);
