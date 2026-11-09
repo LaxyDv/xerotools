@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -76,6 +76,8 @@ export function MultiDownloader() {
 
   // Keep ref to avoid stale closure during countdown
   const timerRefs = useRef<{ c2?: any; c1?: any; swap?: any }>({});
+  const cardRef = useRef<HTMLDivElement>(null);
+  const lastPreparedUrlRef = useRef<string>("");
 
   // 1.5-second debounce timer on URL input field
   useEffect(() => {
@@ -89,6 +91,7 @@ export function MultiDownloader() {
       setPrepareError(null);
       setSwapToVideo(false);
       setCountdown(null);
+      lastPreparedUrlRef.current = "";
       return;
     }
 
@@ -112,13 +115,26 @@ export function MultiDownloader() {
     let isCurrent = true;
 
     async function executePrepare() {
-      setPrepareState("preparing");
-      setPrepareError(null);
-      setPreparedData(null);
-      setJobId("");
-      setVideoId("");
-      setSwapToVideo(false);
-      setCountdown(null);
+      // Check if we are changing settings on an ALREADY-LOADED video
+      const isSwitchingSettings = Boolean(
+        lastPreparedUrlRef.current === debouncedUrl && preparedData
+      );
+
+      if (!isSwitchingSettings) {
+        // Completely new video URL: show initial prepare loader and reset
+        setPrepareState("preparing");
+        setPrepareError(null);
+        setPreparedData(null);
+        setJobId("");
+        setVideoId("");
+        setSwapToVideo(false);
+        setCountdown(null);
+        setJobProgress(null);
+      } else {
+        // Just switching quality on existing video:
+        // PRESERVE preview card, video player, and DOM height to completely prevent auto-scrolling up!
+        setJobProgress({ percent: 0, status: "starting" });
+      }
 
       try {
         const numericRes = (quality.replace("p", "") || "720") as "720" | "1080" | "1440";
@@ -126,8 +142,9 @@ export function MultiDownloader() {
 
         if (!isCurrent) return;
 
-        // 2. Instant Thumbnail (0 seconds):
-        // Store job_id and video_id from response
+        lastPreparedUrlRef.current = debouncedUrl;
+
+        // Update data and job_id without collapsing DOM height
         setPreparedData(result);
         setJobId(result.job_id);
         setVideoId(result.video_id);
@@ -135,8 +152,10 @@ export function MultiDownloader() {
       } catch (err: any) {
         if (!isCurrent) return;
         console.warn("Prepare failed:", err);
-        setPrepareState("error");
-        setPrepareError("Unsupported link or video unavailable");
+        if (!isSwitchingSettings) {
+          setPrepareState("error");
+          setPrepareError("Unsupported link or video unavailable");
+        }
       }
     }
 
@@ -161,7 +180,12 @@ export function MultiDownloader() {
       return;
     }
 
-    // When /prepare responds, start showing the thumbnail with a countdown
+    // If video is already swapped and playing, do not reset it when merely changing quality
+    if (swapToVideo) {
+      return;
+    }
+
+    // When /prepare responds for first time, start showing the thumbnail with a countdown
     setSwapToVideo(false);
 
     if (preparedData.video_id) {
@@ -259,10 +283,14 @@ export function MultiDownloader() {
     }
   };
 
-  const handleReset = () => {
+  const handleReset = (e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+    }
     clearTimeout(timerRefs.current.c2);
     clearTimeout(timerRefs.current.c1);
     clearTimeout(timerRefs.current.swap);
+    lastPreparedUrlRef.current = "";
     setUrl("");
     setDebouncedUrl("");
     setPrepareState("idle");
@@ -274,7 +302,24 @@ export function MultiDownloader() {
     setCountdown(null);
     setJobProgress(null);
     setIsStartingDownload(false);
+
+    // Smoothly keep the card in view without a sudden jarring scroll to the top
+    window.requestAnimationFrame(() => {
+      if (cardRef.current) {
+        cardRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
   };
+
+  // Determine readiness and current progress percentage
+  const isReady = Boolean(
+    jobProgress &&
+    (jobProgress.status === "ready" || (typeof jobProgress.percent === "number" && jobProgress.percent >= 100))
+  );
+
+  const percentNumber = jobProgress
+    ? Math.min(100, Math.max(0, Math.round(jobProgress.percent)))
+    : 0;
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-12 relative">
@@ -313,7 +358,7 @@ export function MultiDownloader() {
       </div>
 
       {/* Main Interaction Card */}
-      <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12">
+      <div ref={cardRef} className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12">
         <div className="max-w-2xl mx-auto space-y-6">
 
           {/* URL Input */}
@@ -593,7 +638,8 @@ export function MultiDownloader() {
                       <button
                         key={item.label}
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.preventDefault();
                           setQuality(item.label);
                         }}
                         className={`py-2.5 px-3 rounded-xl border-2 text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
@@ -616,62 +662,45 @@ export function MultiDownloader() {
                 </div>
               </div>
 
-              {/* 4. DOWNLOAD BUTTON & LIVE PROGRESS */}
-              {/* Show "Download Ready (720p)" button below the video player */}
-              {/* When clicked: window.location.href = `https://api.xero-backnode1.de5.net/download/${job_id}` */}
+              {/* 4. DYNAMIC DOWNLOAD BUTTON WITH EMBEDDED PROGRESS */}
               <div className="space-y-3 pt-1">
-                {/* Real-time background progress from /status/:job_id */}
-                {jobProgress && jobProgress.status !== "ready" && jobProgress.percent < 100 && (
-                  <div className="p-3.5 bg-[#EEF0F4] rounded-2xl border-2 border-[#0B0B14] space-y-2">
-                    <div className="flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-[#5B3DF5] animate-ping" />
-                        <span>
-                          {jobProgress.status === "processing"
-                            ? "Finalizing audio/video stream..."
-                            : `Pre-fetching to cache: ${Math.round(jobProgress.percent)}%`}
-                        </span>
-                      </div>
-                      {jobProgress.speed && (
-                        <span className="text-[#5B3DF5] font-black">{jobProgress.speed}</span>
-                      )}
-                    </div>
-                    <div className="w-full bg-white h-2.5 rounded-full border border-[#0B0B14] overflow-hidden">
-                      <div
-                        className="h-full bg-[#5B3DF5] transition-all duration-300"
-                        style={{ width: `${Math.max(6, Math.min(100, jobProgress.percent))}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {jobProgress && (jobProgress.status === "ready" || jobProgress.percent >= 100) && (
-                  <div className="p-2.5 bg-[#C8F751]/25 rounded-2xl border-2 border-[#0B0B14] flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
-                    <div className="flex items-center gap-2">
-                      <Check className="w-4 h-4 text-[#0B0B14] stroke-[3]" />
-                      <span>Stream 100% Cached in Memory &bull; Ready for Instant Save</span>
-                    </div>
-                    <span className="text-[11px] bg-[#C8F751] px-2 py-0.5 rounded-md border border-[#0B0B14]">
-                      Instant
-                    </span>
-                  </div>
-                )}
-
                 <button
                   type="button"
+                  disabled={!isReady || isStartingDownload}
                   onClick={handleDownloadClick}
-                  className="w-full py-4 px-6 bg-[#C8F751] hover:bg-[#bdf337] text-[#0B0B14] rounded-2xl font-black text-lg border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[10px_10px_0px_#0B0B14] active:translate-x-[0px] active:translate-y-[0px] active:shadow-[2px_2px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                  className={`w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] relative overflow-hidden transition-all duration-500 flex items-center justify-center gap-3 ${
+                    isReady
+                      ? "bg-[#C8F751] hover:bg-[#bdf337] text-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[10px_10px_0px_#0B0B14] active:translate-x-[0px] active:translate-y-[0px] active:shadow-[2px_2px_0px_#0B0B14] cursor-pointer animate-[pulse_2.5s_cubic-bezier(0.4,0,0.6,1)_infinite]"
+                      : "bg-slate-900 text-white shadow-[4px_4px_0px_#0B0B14] cursor-not-allowed opacity-95"
+                  }`}
                 >
                   {isStartingDownload ? (
                     <>
                       <Loader2 className="w-6 h-6 animate-spin stroke-[2.5]" />
                       <span>Saving File...</span>
                     </>
-                  ) : (
+                  ) : isReady ? (
                     <>
                       <DownloadCloud className="w-6 h-6 stroke-[2.5]" />
                       <span>Download Ready ({quality})</span>
                     </>
+                  ) : (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin text-purple-400 stroke-[2.5]" />
+                      <span className="font-mono">
+                        Downloading... {percentNumber}% ({quality})
+                      </span>
+                    </>
+                  )}
+
+                  {/* Thin Progress Bar Inside Button at the Bottom */}
+                  {!isReady && (
+                    <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/40 overflow-hidden">
+                      <div
+                        className="h-full bg-purple-500 transition-all duration-300 ease-out"
+                        style={{ width: `${percentNumber}%` }}
+                      />
+                    </div>
                   )}
                 </button>
 
