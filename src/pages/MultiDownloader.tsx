@@ -70,6 +70,7 @@ export function MultiDownloader() {
   // 3. Auto-swap & Countdown State (2.5 seconds swap to video with sound on)
   const [swapToVideo, setSwapToVideo] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [videoPlayKey, setVideoPlayKey] = useState(0);
 
   // 4. UI Helper States
   const [copiedLink, setCopiedLink] = useState(false);
@@ -283,6 +284,25 @@ export function MultiDownloader() {
     }
   };
 
+  const handlePlayVideo = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    clearTimeout(timerRefs.current.c2);
+    clearTimeout(timerRefs.current.c1);
+    clearTimeout(timerRefs.current.swap);
+    setCountdown(null);
+    setVideoPlayKey((prev) => prev + 1);
+    setSwapToVideo(true);
+  };
+
+  const handleShowThumbnail = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    clearTimeout(timerRefs.current.c2);
+    clearTimeout(timerRefs.current.c1);
+    clearTimeout(timerRefs.current.swap);
+    setCountdown(null);
+    setSwapToVideo(false);
+  };
+
   const handleReset = (e?: React.MouseEvent) => {
     if (e) {
       e.preventDefault();
@@ -300,6 +320,7 @@ export function MultiDownloader() {
     setPrepareError(null);
     setSwapToVideo(false);
     setCountdown(null);
+    setVideoPlayKey(0);
     setJobProgress(null);
     setIsStartingDownload(false);
 
@@ -466,20 +487,21 @@ export function MultiDownloader() {
               <div className="relative w-full h-[320px] sm:h-[450px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] bg-[#0B0B14]">
                 <AnimatePresence mode="wait">
                   {!swapToVideo ? (
-                    /* Large Thumbnail Preview with Smooth 0.5s Fade Out */
+                    /* Large Thumbnail Preview with Smooth 0.5s Fade Out & Click-to-Play */
                     <motion.div
                       key="thumbnail-view"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.5 }}
-                      className="relative w-full h-full flex items-center justify-center bg-black group"
+                      onClick={handlePlayVideo}
+                      className="relative w-full h-full flex items-center justify-center bg-black group cursor-pointer select-none"
                     >
                       {preparedData.thumbnail ? (
                         <img
                           src={preparedData.thumbnail}
                           alt={preparedData.title}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                           onError={(e) => {
                             (e.target as HTMLElement).style.display = "none";
                           }}
@@ -492,33 +514,55 @@ export function MultiDownloader() {
                       )}
 
                       {/* Dark Gradient Overlay for Crisp Text Contrast */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/40 pointer-events-none" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/50 pointer-events-none group-hover:via-black/15 transition-all duration-300" />
 
-                      {/* Top Badges: Countdown Indicator */}
-                      <div className="absolute top-4 left-4 right-4 flex items-center justify-end gap-2 pointer-events-none">
+                      {/* Top Badges: Countdown Indicator & Direct Play Button */}
+                      <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-10">
                         {/* Countdown text: "Preview starting in 3s...", 2s, 1s */}
-                        {countdown !== null && (
-                          <motion.div
-                            key={countdown}
-                            initial={{ scale: 0.9, opacity: 0.8 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            className="px-3.5 py-1.5 bg-black/85 backdrop-blur-md text-[#C8F751] font-mono font-black text-xs sm:text-sm rounded-xl border-2 border-[#C8F751] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-2 animate-pulse"
-                          >
-                            <span className="w-2 h-2 rounded-full bg-[#C8F751] animate-ping" />
-                            <span>Preview starting in {countdown}s...</span>
-                          </motion.div>
-                        )}
+                        <div>
+                          {countdown !== null && (
+                            <motion.div
+                              key={countdown}
+                              initial={{ scale: 0.9, opacity: 0.8 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              className="px-3.5 py-1.5 bg-black/85 backdrop-blur-md text-[#C8F751] font-mono font-black text-xs sm:text-sm rounded-xl border-2 border-[#C8F751] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-2 animate-pulse"
+                            >
+                              <span className="w-2 h-2 rounded-full bg-[#C8F751] animate-ping" />
+                              <span>Preview starting in {countdown}s...</span>
+                            </motion.div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handlePlayVideo}
+                          className="px-3.5 py-1.5 bg-[#C8F751] hover:bg-[#b8e841] text-[#0B0B14] text-xs font-mono font-black rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-1.5 cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px]"
+                          title="Click to Play Video"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-[#0B0B14]" />
+                          <span>Play Video</span>
+                        </button>
                       </div>
 
-                      {/* Center Play Button indicator */}
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <div className="w-16 h-16 rounded-full bg-black/60 backdrop-blur-sm border-2 border-white/60 flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform">
-                          <Play className="w-7 h-7 text-white fill-white ml-1" />
-                        </div>
+                      {/* Center Play Button: Interactive & Clickable */}
+                      <div className="absolute inset-0 flex flex-col items-center justify-center z-10 pointer-events-none">
+                        <button
+                          type="button"
+                          onClick={handlePlayVideo}
+                          className="pointer-events-auto group/btn flex flex-col items-center justify-center gap-2 cursor-pointer focus:outline-none"
+                          title="Play video with sound"
+                        >
+                          <div className="w-20 h-20 rounded-full bg-black/75 hover:bg-[#C8F751] backdrop-blur-md border-3 border-white/90 hover:border-[#0B0B14] flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover/btn:scale-115">
+                            <Play className="w-9 h-9 text-white group-hover/btn:text-[#0B0B14] group-hover/btn:fill-[#0B0B14] fill-white ml-1 transition-colors" />
+                          </div>
+                          <span className="px-3 py-1 bg-black/85 backdrop-blur-md text-white group-hover/btn:text-[#C8F751] text-xs font-mono font-bold rounded-lg border border-white/20 shadow-md transition-colors">
+                            Click to Play
+                          </span>
+                        </button>
                       </div>
 
                       {/* Bottom Info on Thumbnail */}
-                      <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                      <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
                         <div className="flex items-center gap-2">
                           {preparedData.uploader && (
                             <span className="px-2.5 py-1 bg-black/80 backdrop-blur-xs text-white text-xs font-bold rounded-lg border border-white/20">
@@ -538,7 +582,7 @@ export function MultiDownloader() {
                   ) : (
                     /* Autoplaying Video Player (after 2.5s) with Sound ON (mute=0) and Smooth 0.5s Fade In */
                     <motion.div
-                      key="video-player-view"
+                      key={`video-player-view-${videoPlayKey}`}
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
@@ -547,6 +591,7 @@ export function MultiDownloader() {
                     >
                       {videoId ? (
                         <iframe
+                          key={`yt-player-${videoPlayKey}-${videoId}`}
                           width="100%"
                           height="450"
                           src={`https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&controls=1&loop=1`}
@@ -571,8 +616,8 @@ export function MultiDownloader() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setSwapToVideo(false)}
-                          className="px-2.5 py-1 bg-white hover:bg-[#EEF0F4] text-[#0B0B14] text-[11px] font-mono font-bold rounded-lg border border-[#0B0B14] shadow-[1px_1px_0px_#0B0B14] flex items-center gap-1 cursor-pointer transition-all"
+                          onClick={handleShowThumbnail}
+                          className="px-2.5 py-1 bg-white hover:bg-[#EEF0F4] text-[#0B0B14] text-[11px] font-mono font-bold rounded-lg border border-[#0B0B14] shadow-[1px_1px_0px_#0B0B14] flex items-center gap-1 cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px]"
                           title="View Thumbnail again"
                         >
                           <ImageIcon className="w-3 h-3" />
