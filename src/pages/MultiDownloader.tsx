@@ -148,16 +148,22 @@ export function MultiDownloader() {
   const [url, setUrl] = useState("");
   const [debouncedUrl, setDebouncedUrl] = useState("");
 
-  // 2. Pre-fetch States
+  // 2. Pre-fetch States & Smart Job Tracking
   const [prepareState, setPrepareState] = useState<"idle" | "preparing" | "ready" | "error">("idle");
   const [preparedData, setPreparedData] = useState<PrepareResponse | null>(null);
+  const [currentJobId, setCurrentJobId] = useState<string>("");
+  const currentJobIdRef = useRef<string>("");
   const [jobId, setJobId] = useState<string>("");
   const [videoId, setVideoId] = useState<string>("");
   const [prepareError, setPrepareError] = useState<string | null>(null);
+  const [isPreparingQuality, setIsPreparingQuality] = useState(false);
 
-  // 2.5 Real-time Download Progress Tracking (FastAPI v9.0)
+  // 2.5 Real-time Download Progress Tracking (FastAPI v9.0) & Cache
   const [jobProgress, setJobProgress] = useState<JobStatusResponse | null>(null);
   const [isStartingDownload, setIsStartingDownload] = useState(false);
+  const jobProgressCacheRef = useRef<Record<string, JobStatusResponse>>({});
+  const prepareRequestIdRef = useRef<number>(0);
+  const pollTimerRef = useRef<any>(null);
 
   // 3. Auto-swap & Countdown State (2.5 seconds swap to video with sound on)
   const [swapToVideo, setSwapToVideo] = useState(false);
@@ -183,11 +189,15 @@ export function MultiDownloader() {
       setDebouncedUrl("");
       setPrepareState("idle");
       setPreparedData(null);
+      setCurrentJobId("");
+      currentJobIdRef.current = "";
       setJobId("");
       setVideoId("");
       setPrepareError(null);
       setSwapToVideo(false);
       setCountdown(null);
+      setIsPreparingQuality(false);
+      jobProgressCacheRef.current = {};
       lastPreparedUrlRef.current = "";
       return;
     }
@@ -210,6 +220,7 @@ export function MultiDownloader() {
     if (!debouncedUrl) return;
 
     let isCurrent = true;
+    const requestId = ++prepareRequestIdRef.current;
 
     async function executePrepare() {
       // Check if we are changing settings on an ALREADY-LOADED video
@@ -222,32 +233,64 @@ export function MultiDownloader() {
         setPrepareState("preparing");
         setPrepareError(null);
         setPreparedData(null);
+        setCurrentJobId("");
+        currentJobIdRef.current = "";
         setJobId("");
         setVideoId("");
         setSwapToVideo(false);
         setCountdown(null);
         setJobProgress(null);
+        setIsPreparingQuality(false);
+        jobProgressCacheRef.current = {};
       } else {
         // Just switching quality on existing video:
-        // PRESERVE preview card, video player, and DOM height to completely prevent auto-scrolling up!
-        setJobProgress({ percent: 0, status: "starting" });
+        // PRESERVE preview card, video player, and DOM height!
+        // DO NOT reset jobProgress to 0% here! Keep current UI/progress while /prepare fetches.
+        setIsPreparingQuality(true);
       }
 
       try {
         const numericRes = (quality.replace("p", "") || "720") as "720" | "1080" | "1440";
         const result = await prepareMedia(debouncedUrl, numericRes, downloadType);
 
-        if (!isCurrent) return;
+        if (!isCurrent || requestId !== prepareRequestIdRef.current) return;
 
         lastPreparedUrlRef.current = debouncedUrl;
+        setIsPreparingQuality(false);
 
-        // Update data and job_id without collapsing DOM height
-        setPreparedData(result);
-        setJobId(result.job_id);
-        setVideoId(result.video_id);
-        setPrepareState("ready");
+        const newJobId = result.job_id;
+        const previousJobId = currentJobIdRef.current;
+
+        // SMART RESUME LOGIC:
+        // Check if job_id is equal to currentJobId
+        if (newJobId && newJobId === previousJobId) {
+          // IF IT IS THE SAME: DO NOT reset the UI. DO NOT reset the progress bar to 0%.
+          // DO NOT clear the polling interval. Just keep showing the current progress percentage
+          // and let the existing interval continue polling the /status/{job_id} endpoint.
+          setPreparedData(result);
+          setPrepareState("ready");
+        } else {
+          // IF IT IS DIFFERENT: This is a truly new (or switched) download.
+          // Update currentJobId to the new one and start polling the new job_id.
+          currentJobIdRef.current = newJobId;
+          setCurrentJobId(newJobId);
+          setJobId(newJobId);
+          setVideoId(result.video_id);
+          setPreparedData(result);
+          setPrepareState("ready");
+
+          // If we already cached progress for this job_id (e.g. from an earlier switch), restore it smoothly!
+          // Otherwise start at 0%
+          const cached = newJobId ? jobProgressCacheRef.current[newJobId] : null;
+          if (cached) {
+            setJobProgress(cached);
+          } else {
+            setJobProgress({ percent: 0, status: "starting" });
+          }
+        }
       } catch (err: any) {
-        if (!isCurrent) return;
+        if (!isCurrent || requestId !== prepareRequestIdRef.current) return;
+        setIsPreparingQuality(false);
         console.warn("Prepare failed:", err);
         if (!isSwitchingSettings) {
           setPrepareState("error");
@@ -325,47 +368,72 @@ export function MultiDownloader() {
   }, [prepareState, preparedData?.job_id, quality, downloadType, debouncedUrl, url]);
 
   // Poll real-time progress from /status/:job_id (FastAPI v9.0)
+  // SMART RESUME & PERSISTENCE:
+  // Keyed on currentJobId. When currentJobId doesn't change, the polling interval is NOT cleared,
+  // and the progress percentage continues advancing smoothly!
+  // When currentJobId changes, the old interval is cleared and a new interval starts.
   useEffect(() => {
-    if (!jobId || prepareState !== "ready") {
-      setJobProgress(null);
+    if (!currentJobId || prepareState !== "ready") {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
       return;
     }
 
+    const activeJobId = currentJobId;
     let isMounted = true;
-    let pollTimer: any = null;
 
     async function pollStatus() {
       try {
-        const res = await getJobStatus(jobId);
+        const res = await getJobStatus(activeJobId);
         if (!isMounted) return;
-        setJobProgress(res);
 
-        if (res.status === "ready" || res.percent >= 100) {
-          return;
+        // Cache progress for this job_id so switching back can instantly restore it!
+        jobProgressCacheRef.current[activeJobId] = res;
+
+        // Only update current UI if this is still the active job
+        if (currentJobIdRef.current === activeJobId) {
+          setJobProgress(res);
+
+          // Stop polling if download is ready
+          if (res.status === "ready" || (typeof res.percent === "number" && res.percent >= 100)) {
+            if (pollTimerRef.current) {
+              clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+          }
         }
       } catch {
-        // If status endpoint returns error or not ready yet, continue polling
-      }
-
-      if (isMounted) {
-        pollTimer = setTimeout(pollStatus, 1000);
+        // Keep polling on transient errors
       }
     }
 
+    // Immediately poll once to update state without 1-second lag
     pollStatus();
+
+    // Clear any previous interval before starting a new one
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+    }
+    pollTimerRef.current = setInterval(pollStatus, 1000);
 
     return () => {
       isMounted = false;
-      if (pollTimer) clearTimeout(pollTimer);
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
-  }, [jobId, prepareState]);
+  }, [currentJobId, prepareState]);
 
   // 4. DOWNLOAD BUTTON HANDLER
   // When clicked: window.location.href = `https://api.xero-backnode1.de5.net/download/${job_id}`
   const handleDownloadClick = () => {
-    if (!jobId) return;
+    const activeDownloadId = currentJobId || jobId;
+    if (!activeDownloadId) return;
     setIsStartingDownload(true);
-    const downloadUrl = `https://api.xero-backnode1.de5.net/download/${jobId}`;
+    const downloadUrl = `https://api.xero-backnode1.de5.net/download/${activeDownloadId}`;
     window.location.href = downloadUrl;
     setTimeout(() => {
       setIsStartingDownload(false);
@@ -418,11 +486,19 @@ export function MultiDownloader() {
     clearTimeout(timerRefs.current.c2);
     clearTimeout(timerRefs.current.c1);
     clearTimeout(timerRefs.current.swap);
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    prepareRequestIdRef.current++;
     lastPreparedUrlRef.current = "";
+    jobProgressCacheRef.current = {};
+    currentJobIdRef.current = "";
     setUrl("");
     setDebouncedUrl("");
     setPrepareState("idle");
     setPreparedData(null);
+    setCurrentJobId("");
     setJobId("");
     setVideoId("");
     setPrepareError(null);
@@ -431,6 +507,7 @@ export function MultiDownloader() {
     setVideoPlayKey(0);
     setJobProgress(null);
     setIsStartingDownload(false);
+    setIsPreparingQuality(false);
 
     // Smoothly keep the card in view without a sudden jarring scroll to the top
     window.requestAnimationFrame(() => {
@@ -849,8 +926,9 @@ export function MultiDownloader() {
                   <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
                     Select Download Quality
                   </label>
-                  <span className="text-[11px] font-mono text-[#5B3DF5] font-bold">
-                    Active: {quality}
+                  <span className="text-[11px] font-mono text-[#5B3DF5] font-bold flex items-center gap-1">
+                    {isPreparingQuality && <Loader2 className="w-3 h-3 animate-spin text-[#5B3DF5]" />}
+                    <span>Active: {quality}</span>
                   </span>
                 </div>
 
@@ -863,6 +941,7 @@ export function MultiDownloader() {
                         type="button"
                         onClick={(e) => {
                           e.preventDefault();
+                          if (quality === item.label) return;
                           setQuality(item.label);
                         }}
                         className={`py-2.5 px-3 rounded-xl border-2 text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
@@ -906,6 +985,15 @@ export function MultiDownloader() {
                     <>
                       <DownloadCloud className="w-6 h-6 stroke-[2.5]" />
                       <span>Download Ready ({quality})</span>
+                    </>
+                  ) : isPreparingQuality ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin text-purple-400 stroke-[2.5]" />
+                      <span className="font-mono">
+                        {percentNumber > 0
+                          ? `Downloading... ${percentNumber}% (${quality})`
+                          : `Checking ${quality} cache...`}
+                      </span>
                     </>
                   ) : (
                     <>
