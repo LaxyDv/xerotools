@@ -49,6 +49,98 @@ function formatViewCount(val: any): string {
   return `${num} views`;
 }
 
+export interface PlatformInfo {
+  name: string;
+  isYouTube: boolean;
+  badgeBg: string;
+  badgeText: string;
+  badgeBorder: string;
+}
+
+export function getPlatformInfo(inputUrl: string, videoId?: string): PlatformInfo {
+  const lower = (inputUrl || "").toLowerCase().trim();
+  if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
+    return {
+      name: "YouTube",
+      isYouTube: true,
+      badgeBg: "bg-[#FF0000]",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  if (lower.includes("tiktok.com")) {
+    return {
+      name: "TikTok",
+      isYouTube: false,
+      badgeBg: "bg-black",
+      badgeText: "text-[#00F2FE]",
+      badgeBorder: "border-[#FE2C55]",
+    };
+  }
+  if (lower.includes("instagram.com")) {
+    return {
+      name: "Instagram",
+      isYouTube: false,
+      badgeBg: "bg-gradient-to-r from-[#833AB4] via-[#FD1D1D] to-[#F77737]",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  if (lower.includes("twitter.com") || lower.includes("x.com")) {
+    return {
+      name: "X / Twitter",
+      isYouTube: false,
+      badgeBg: "bg-black",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  if (lower.includes("facebook.com") || lower.includes("fb.watch")) {
+    return {
+      name: "Facebook",
+      isYouTube: false,
+      badgeBg: "bg-[#1877F2]",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  if (lower.includes("reddit.com")) {
+    return {
+      name: "Reddit",
+      isYouTube: false,
+      badgeBg: "bg-[#FF4500]",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  if (lower.includes("vimeo.com")) {
+    return {
+      name: "Vimeo",
+      isYouTube: false,
+      badgeBg: "bg-[#1AB7EA]",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  // If videoId is an 11-char alphanumeric ID and not from another known platform
+  if (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+    return {
+      name: "YouTube",
+      isYouTube: true,
+      badgeBg: "bg-[#FF0000]",
+      badgeText: "text-white",
+      badgeBorder: "border-[#0B0B14]",
+    };
+  }
+  return {
+    name: "Web Video",
+    isYouTube: false,
+    badgeBg: "bg-slate-800",
+    badgeText: "text-white",
+    badgeBorder: "border-[#0B0B14]",
+  };
+}
+
 export function MultiDownloader() {
   // 1. Quality & Format State (Default 720p as requested)
   const [quality, setQuality] = useState<QualityOption>("720p");
@@ -79,6 +171,10 @@ export function MultiDownloader() {
   const timerRefs = useRef<{ c2?: any; c1?: any; swap?: any }>({});
   const cardRef = useRef<HTMLDivElement>(null);
   const lastPreparedUrlRef = useRef<string>("");
+
+  // Multi-Platform Detection (YouTube vs Non-YouTube platforms)
+  const currentUrl = debouncedUrl || url;
+  const platformInfo = getPlatformInfo(currentUrl, preparedData?.video_id);
 
   // 1.5-second debounce timer on URL input field
   useEffect(() => {
@@ -167,8 +263,9 @@ export function MultiDownloader() {
     };
   }, [debouncedUrl, quality, downloadType]);
 
-  // 3. AUTO-SWAP TO VIDEO (after 2.5 seconds)
+  // 3. AUTO-SWAP TO VIDEO (after 2.5 seconds) - ONLY FOR YOUTUBE
   // Shows countdown text "Preview starting in 3s...", 2s, 1s, then fades to autoplaying video with sound on (mute=0)
+  // For Non-YouTube (TikTok, Instagram, etc.), this is SKIPPED entirely so no iframe is ever embedded
   useEffect(() => {
     // Clear any previous active timers
     clearTimeout(timerRefs.current.c2);
@@ -181,12 +278,22 @@ export function MultiDownloader() {
       return;
     }
 
+    const currentPlatform = getPlatformInfo(debouncedUrl || url, preparedData.video_id);
+
+    // IF NOT YOUTUBE (e.g. TikTok, Instagram):
+    // Skip the iframe entirely! Keep thumbnail visible, no auto-swap, no countdown
+    if (!currentPlatform.isYouTube) {
+      setSwapToVideo(false);
+      setCountdown(null);
+      return;
+    }
+
     // If video is already swapped and playing, do not reset it when merely changing quality
     if (swapToVideo) {
       return;
     }
 
-    // When /prepare responds for first time, start showing the thumbnail with a countdown
+    // When /prepare responds for first time on YouTube, start showing the thumbnail with a countdown
     setSwapToVideo(false);
 
     if (preparedData.video_id) {
@@ -215,7 +322,7 @@ export function MultiDownloader() {
       clearTimeout(timerRefs.current.c1);
       clearTimeout(timerRefs.current.swap);
     };
-  }, [prepareState, preparedData?.job_id, quality, downloadType]);
+  }, [prepareState, preparedData?.job_id, quality, downloadType, debouncedUrl, url]);
 
   // Poll real-time progress from /status/:job_id (FastAPI v9.0)
   useEffect(() => {
@@ -286,6 +393,7 @@ export function MultiDownloader() {
 
   const handlePlayVideo = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (!platformInfo.isYouTube) return;
     clearTimeout(timerRefs.current.c2);
     clearTimeout(timerRefs.current.c1);
     clearTimeout(timerRefs.current.swap);
@@ -483,154 +591,224 @@ export function MultiDownloader() {
           {prepareState === "ready" && preparedData && (
             <div className="space-y-6">
 
-              {/* UNIFIED MEDIA CONTAINER: Fades out thumbnail, Fades in video in the EXACT SAME SPOT */}
+              {/* UNIFIED MEDIA CONTAINER: YouTube (auto-swap to video) vs Non-YouTube (prominent thumbnail only, NO iframe) */}
               <div className="relative w-full h-[320px] sm:h-[450px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] bg-[#0B0B14]">
-                <AnimatePresence mode="wait">
-                  {!swapToVideo ? (
-                    /* Large Thumbnail Preview with Smooth 0.5s Fade Out & Click-to-Play */
-                    <motion.div
-                      key="thumbnail-view"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.5 }}
-                      onClick={handlePlayVideo}
-                      className="relative w-full h-full flex items-center justify-center bg-black group cursor-pointer select-none"
-                    >
-                      {preparedData.thumbnail ? (
-                        <img
-                          src={preparedData.thumbnail}
-                          alt={preparedData.title}
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                          onError={(e) => {
-                            (e.target as HTMLElement).style.display = "none";
-                          }}
-                        />
-                      ) : (
-                        <div className="flex flex-col items-center justify-center text-white">
-                          <Film className="w-12 h-12 text-[#C8F751] mb-2" />
-                          <span className="text-sm font-bold font-mono">Stream Ready</span>
-                        </div>
-                      )}
+                {!platformInfo.isYouTube ? (
+                  /* NON-YOUTUBE (e.g. TikTok, Instagram, X, Facebook): High-Res Thumbnail Prominently, NO IFRAME */
+                  <div className="relative w-full h-full flex items-center justify-center bg-black group select-none overflow-hidden">
+                    {preparedData.thumbnail ? (
+                      <img
+                        src={preparedData.thumbnail}
+                        alt={preparedData.title}
+                        className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
+                        onError={(e) => {
+                          (e.target as HTMLElement).style.display = "none";
+                        }}
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center justify-center text-white p-6">
+                        <Film className="w-14 h-14 text-[#C8F751] mb-2" />
+                        <span className="text-base font-bold font-mono">Media Ready for Download</span>
+                      </div>
+                    )}
 
-                      {/* Dark Gradient Overlay for Crisp Text Contrast */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/50 pointer-events-none group-hover:via-black/15 transition-all duration-300" />
+                    {/* Gradient Overlay for Crisp Text Contrast */}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/50 pointer-events-none group-hover:via-black/15 transition-all duration-300" />
 
-                      {/* Top Badges: Countdown Indicator & Direct Play Button */}
-                      <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-10">
-                        {/* Countdown text: "Preview starting in 3s...", 2s, 1s */}
-                        <div>
-                          {countdown !== null && (
-                            <motion.div
-                              key={countdown}
-                              initial={{ scale: 0.9, opacity: 0.8 }}
-                              animate={{ scale: 1, opacity: 1 }}
-                              className="px-3.5 py-1.5 bg-black/85 backdrop-blur-md text-[#C8F751] font-mono font-black text-xs sm:text-sm rounded-xl border-2 border-[#C8F751] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-2 animate-pulse"
-                            >
-                              <span className="w-2 h-2 rounded-full bg-[#C8F751] animate-ping" />
-                              <span>Preview starting in {countdown}s...</span>
-                            </motion.div>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={handlePlayVideo}
-                          className="px-3.5 py-1.5 bg-[#C8F751] hover:bg-[#b8e841] text-[#0B0B14] text-xs font-mono font-black rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-1.5 cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px]"
-                          title="Click to Play Video"
-                        >
-                          <Play className="w-3.5 h-3.5 fill-[#0B0B14]" />
-                          <span>Play Video</span>
-                        </button>
+                    {/* Top Badges: Platform Identifier & High-Res Status */}
+                    <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-10">
+                      <div className={`px-3 py-1.5 rounded-xl border-2 font-mono font-black text-xs shadow-[2px_2px_0px_#0B0B14] flex items-center gap-1.5 ${platformInfo.badgeBg} ${platformInfo.badgeText} ${platformInfo.badgeBorder}`}>
+                        <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                        <span>{platformInfo.name}</span>
                       </div>
 
-                      {/* Center Play Button: Interactive & Clickable */}
-                      <div className="absolute inset-0 flex flex-col items-center justify-center z-10 pointer-events-none">
-                        <button
-                          type="button"
-                          onClick={handlePlayVideo}
-                          className="pointer-events-auto group/btn flex flex-col items-center justify-center gap-2 cursor-pointer focus:outline-none"
-                          title="Play video with sound"
-                        >
-                          <div className="w-20 h-20 rounded-full bg-black/75 hover:bg-[#C8F751] backdrop-blur-md border-3 border-white/90 hover:border-[#0B0B14] flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover/btn:scale-115">
-                            <Play className="w-9 h-9 text-white group-hover/btn:text-[#0B0B14] group-hover/btn:fill-[#0B0B14] fill-white ml-1 transition-colors" />
+                      <div className="px-3 py-1.5 bg-black/80 backdrop-blur-md text-[#C8F751] font-mono font-bold text-xs rounded-xl border border-white/20 shadow-md flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>High-Res Preview</span>
+                      </div>
+                    </div>
+
+                    {/* Bottom Info on Thumbnail */}
+                    <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
+                      <div className="flex items-center gap-2">
+                        {preparedData.uploader && (
+                          <span className="px-3 py-1 bg-black/85 backdrop-blur-md text-white text-xs font-bold rounded-lg border border-white/20">
+                            {preparedData.uploader}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="px-3 py-1 bg-black/85 backdrop-blur-md text-[#C8F751] text-xs font-mono font-bold rounded-lg border border-white/20 flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-[#C8F751]" />
+                          <span>{preparedData.duration || "Original Stream"}</span>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  /* YOUTUBE: Smooth 0.5s Fade Out Thumbnail to Autoplaying YouTube Video Player */
+                  <AnimatePresence mode="wait">
+                    {!swapToVideo ? (
+                      /* Large Thumbnail Preview with Smooth 0.5s Fade Out & Click-to-Play */
+                      <motion.div
+                        key="thumbnail-view"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.5 }}
+                        onClick={handlePlayVideo}
+                        className="relative w-full h-full flex items-center justify-center bg-black group cursor-pointer select-none"
+                      >
+                        {preparedData.thumbnail ? (
+                          <img
+                            src={preparedData.thumbnail}
+                            alt={preparedData.title}
+                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                            onError={(e) => {
+                              (e.target as HTMLElement).style.display = "none";
+                            }}
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-white">
+                            <Film className="w-12 h-12 text-[#C8F751] mb-2" />
+                            <span className="text-sm font-bold font-mono">Stream Ready</span>
                           </div>
-                          <span className="px-3 py-1 bg-black/85 backdrop-blur-md text-white group-hover/btn:text-[#C8F751] text-xs font-mono font-bold rounded-lg border border-white/20 shadow-md transition-colors">
-                            Click to Play
-                          </span>
-                        </button>
-                      </div>
+                        )}
 
-                      {/* Bottom Info on Thumbnail */}
-                      <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
-                        <div className="flex items-center gap-2">
-                          {preparedData.uploader && (
-                            <span className="px-2.5 py-1 bg-black/80 backdrop-blur-xs text-white text-xs font-bold rounded-lg border border-white/20">
-                              {preparedData.uploader}
+                        {/* Dark Gradient Overlay for Crisp Text Contrast */}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/50 pointer-events-none group-hover:via-black/15 transition-all duration-300" />
+
+                        {/* Top Badges: YouTube Badge + Countdown Indicator & Direct Play Button */}
+                        <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-10">
+                          <div className="flex items-center gap-2">
+                            <div className="px-3 py-1.5 bg-[#FF0000] text-white rounded-xl border-2 border-[#0B0B14] font-mono font-black text-xs shadow-[2px_2px_0px_#0B0B14] flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                              <span>YouTube</span>
+                            </div>
+
+                            {/* Countdown text: "Preview starting in 3s...", 2s, 1s */}
+                            {countdown !== null && (
+                              <motion.div
+                                key={countdown}
+                                initial={{ scale: 0.9, opacity: 0.8 }}
+                                animate={{ scale: 1, opacity: 1 }}
+                                className="px-3.5 py-1.5 bg-black/85 backdrop-blur-md text-[#C8F751] font-mono font-black text-xs rounded-xl border-2 border-[#C8F751] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-1.5 animate-pulse"
+                              >
+                                <span className="w-2 h-2 rounded-full bg-[#C8F751] animate-ping" />
+                                <span>Preview starting in {countdown}s...</span>
+                              </motion.div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handlePlayVideo}
+                            className="px-3.5 py-1.5 bg-[#C8F751] hover:bg-[#b8e841] text-[#0B0B14] text-xs font-mono font-black rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-1.5 cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px]"
+                            title="Click to Play Video"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-[#0B0B14]" />
+                            <span>Play Video</span>
+                          </button>
+                        </div>
+
+                        {/* Center Play Button: Interactive & Clickable */}
+                        <div className="absolute inset-0 flex flex-col items-center justify-center z-10 pointer-events-none">
+                          <button
+                            type="button"
+                            onClick={handlePlayVideo}
+                            className="pointer-events-auto group/btn flex flex-col items-center justify-center gap-2 cursor-pointer focus:outline-none"
+                            title="Play video with sound"
+                          >
+                            <div className="w-20 h-20 rounded-full bg-black/75 hover:bg-[#C8F751] backdrop-blur-md border-3 border-white/90 hover:border-[#0B0B14] flex items-center justify-center shadow-2xl transition-all duration-300 transform group-hover/btn:scale-115">
+                              <Play className="w-9 h-9 text-white group-hover/btn:text-[#0B0B14] group-hover/btn:fill-[#0B0B14] fill-white ml-1 transition-colors" />
+                            </div>
+                            <span className="px-3 py-1 bg-black/85 backdrop-blur-md text-white group-hover/btn:text-[#C8F751] text-xs font-mono font-bold rounded-lg border border-white/20 shadow-md transition-colors">
+                              Click to Play
                             </span>
-                          )}
+                          </button>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-black/85 backdrop-blur-xs text-[#C8F751] text-xs font-mono font-bold rounded-lg border border-white/20 flex items-center gap-1.5">
-                            <Clock className="w-3.5 h-3.5 text-[#C8F751]" />
-                            <span>{preparedData.duration || "Full Length"}</span>
-                          </span>
-                        </div>
-                      </div>
-                    </motion.div>
-                  ) : (
-                    /* Autoplaying Video Player (after 2.5s) with Sound ON (mute=0) and Smooth 0.5s Fade In */
-                    <motion.div
-                      key={`video-player-view-${videoPlayKey}`}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.5 }}
-                      className="relative w-full h-full bg-black"
-                    >
-                      {videoId ? (
-                        <iframe
-                          key={`yt-player-${videoPlayKey}-${videoId}`}
-                          width="100%"
-                          height="450"
-                          src={`https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&controls=1&loop=1`}
-                          title={preparedData.title}
-                          frameBorder="0"
-                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                          allowFullScreen
-                          className="w-full h-full block rounded-2xl border-0"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center text-white p-6">
-                          <Film className="w-12 h-12 text-[#C8F751] mb-2" />
-                          <p className="text-sm font-bold">Live Stream Ready for Download</p>
-                        </div>
-                      )}
+                        {/* Bottom Info on Thumbnail */}
+                        <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
+                          <div className="flex items-center gap-2">
+                            {preparedData.uploader && (
+                              <span className="px-2.5 py-1 bg-black/80 backdrop-blur-xs text-white text-xs font-bold rounded-lg border border-white/20">
+                                {preparedData.uploader}
+                              </span>
+                            )}
+                          </div>
 
-                      {/* Live Preview Indicator & Toggle Back Badge */}
-                      <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
-                        <div className="px-2.5 py-1 bg-black/80 backdrop-blur-md text-[#C8F751] text-[11px] font-mono font-bold rounded-lg border border-white/20 flex items-center gap-1.5 shadow-sm">
-                          <Volume2 className="w-3 h-3 text-[#C8F751]" />
-                          <span>Sound On</span>
+                          <div className="flex items-center gap-2">
+                            <span className="px-2.5 py-1 bg-black/85 backdrop-blur-xs text-[#C8F751] text-xs font-mono font-bold rounded-lg border border-white/20 flex items-center gap-1.5">
+                              <Clock className="w-3.5 h-3.5 text-[#C8F751]" />
+                              <span>{preparedData.duration || "Full Length"}</span>
+                            </span>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={handleShowThumbnail}
-                          className="px-2.5 py-1 bg-white hover:bg-[#EEF0F4] text-[#0B0B14] text-[11px] font-mono font-bold rounded-lg border border-[#0B0B14] shadow-[1px_1px_0px_#0B0B14] flex items-center gap-1 cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px]"
-                          title="View Thumbnail again"
-                        >
-                          <ImageIcon className="w-3 h-3" />
-                          <span>Thumbnail</span>
-                        </button>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                      </motion.div>
+                    ) : (
+                      /* Autoplaying Video Player (after 2.5s) with Sound ON (mute=0) and Smooth 0.5s Fade In */
+                      <motion.div
+                        key={`video-player-view-${videoPlayKey}`}
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.5 }}
+                        className="relative w-full h-full bg-black"
+                      >
+                        {videoId ? (
+                          <iframe
+                            key={`yt-player-${videoPlayKey}-${videoId}`}
+                            width="100%"
+                            height="450"
+                            src={`https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&controls=1&loop=1`}
+                            title={preparedData.title}
+                            frameBorder="0"
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                            allowFullScreen
+                            className="w-full h-full block rounded-2xl border-0"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center text-white p-6">
+                            <Film className="w-12 h-12 text-[#C8F751] mb-2" />
+                            <p className="text-sm font-bold">Live Stream Ready for Download</p>
+                          </div>
+                        )}
+
+                        {/* Live Preview Indicator & Toggle Back Badge */}
+                        <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
+                          <div className="px-2.5 py-1 bg-black/80 backdrop-blur-md text-[#C8F751] text-[11px] font-mono font-bold rounded-lg border border-white/20 flex items-center gap-1.5 shadow-sm">
+                            <Volume2 className="w-3 h-3 text-[#C8F751]" />
+                            <span>Sound On</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleShowThumbnail}
+                            className="px-2.5 py-1 bg-white hover:bg-[#EEF0F4] text-[#0B0B14] text-[11px] font-mono font-bold rounded-lg border border-[#0B0B14] shadow-[1px_1px_0px_#0B0B14] flex items-center gap-1 cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px]"
+                            title="View Thumbnail again"
+                          >
+                            <ImageIcon className="w-3 h-3" />
+                            <span>Thumbnail</span>
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                )}
               </div>
 
-              {/* Video Title */}
+              {/* Video Title & Platform Tag */}
               <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-black border uppercase tracking-wider ${platformInfo.badgeBg} ${platformInfo.badgeText} ${platformInfo.badgeBorder}`}>
+                    {platformInfo.name}
+                  </span>
+                  <span className="text-xs font-mono font-bold text-[#3B3D4D]">
+                    {downloadType === "video" ? "Video (MP4)" : "Audio (MP3)"}
+                  </span>
+                </div>
+
                 <h3 className="text-xl sm:text-2xl font-black text-[#0B0B14] tracking-[-0.03em] leading-snug">
                   {preparedData.title}
                 </h3>
