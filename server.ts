@@ -127,6 +127,63 @@ app.get("/api/health", (req, res) => {
 
 const FASTAPI_BASE_URL = "https://api.xero-backnode1.de5.net";
 
+// 0. Pre-fetch / prepare endpoint for instant downloads
+app.post("/api/prepare", upload.none(), async (req, res) => {
+  try {
+    const url = req.body?.url;
+    const resolution = req.body?.resolution || "1080";
+    const type = req.body?.type || "video";
+
+    if (!url) {
+      return res.status(400).json({ error: "Missing required parameter 'url'." });
+    }
+
+    const form = new FormData();
+    form.append("url", String(url).trim());
+    form.append("resolution", String(resolution).replace("p", ""));
+    form.append("type", String(type));
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/prepare`, form, {
+      headers: form.getHeaders(),
+      timeout: 45000,
+    });
+
+    res.json(response.data);
+  } catch (err: any) {
+    const status = err.response?.status || 500;
+    const data = err.response?.data || { error: err.message };
+    res.status(status).json(data);
+  }
+});
+
+// 0.1 Download prepared job endpoint
+app.get("/api/download/:jobId", async (req, res) => {
+  try {
+    const jobId = req.params.jobId;
+    if (!jobId) {
+      return res.status(400).json({ error: "Missing jobId." });
+    }
+
+    const response = await axios.get(`${FASTAPI_BASE_URL}/download/${jobId}`, {
+      responseType: "stream",
+      timeout: 180000,
+    });
+
+    const contentType = response.headers["content-type"] ? String(response.headers["content-type"]) : "video/mp4";
+    res.setHeader("Content-Type", contentType);
+    if (response.headers["content-disposition"]) {
+      res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
+    }
+    response.data.pipe(res);
+  } catch (err: any) {
+    const status = err.response?.status || (err.code === "ECONNABORTED" ? 408 : 500);
+    res.status(status).json({
+      status,
+      error: status === 408 ? "Almost ready... please wait a few seconds" : err.message,
+    });
+  }
+});
+
 // 1. Multi Downloader proxy to live FastAPI backend with fallback & error inspection
 app.post("/api/download", upload.none(), async (req, res) => {
   try {

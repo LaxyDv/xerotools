@@ -27,6 +27,106 @@ export interface ImageProcessResponse {
   fileSize: number;
 }
 
+export interface PrepareResponse {
+  job_id: string;
+  title: string;
+  thumbnail: string;
+  duration: string;
+  uploader: string;
+  video_id: string;
+  view_count?: string | number;
+  views?: string | number;
+}
+
+export function getJobDownloadUrl(jobId: string): string {
+  return `${FASTAPI_BASE_URL}/download/${jobId}`;
+}
+
+export function triggerDirectJobDownload(jobId: string, filename?: string): void {
+  const directUrl = `${FASTAPI_BASE_URL}/download/${jobId}`;
+  const a = document.createElement("a");
+  a.style.display = "none";
+  a.href = directUrl;
+  if (filename) a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    if (a.parentNode) {
+      document.body.removeChild(a);
+    }
+  }, 1000);
+}
+
+export async function prepareMedia(
+  url: string,
+  resolution: "720" | "1080" | "1440" = "1080",
+  type: "video" | "audio" = "video"
+): Promise<PrepareResponse> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl) {
+    throw new Error("Please enter a valid URL.");
+  }
+
+  const numericRes = resolution.replace(/[^0-9]/g, "") || "1080";
+  const formData = new FormData();
+  formData.append("url", cleanUrl);
+  formData.append("resolution", numericRes);
+  formData.append("type", type);
+
+  // 1. Direct call to https://api.xero-backnode1.de5.net/prepare
+  try {
+    const directRes = await fetch(`${FASTAPI_BASE_URL}/prepare`, {
+      method: "POST",
+      body: formData,
+    });
+
+    if (directRes.ok) {
+      const data: PrepareResponse = await directRes.json();
+      return data;
+    }
+  } catch {
+    // If browser CORS or network fails, fallback to server proxy
+  }
+
+  // 2. Server proxy fallback
+  const proxyRes = await fetch("/api/prepare", {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!proxyRes.ok) {
+    const errData = await proxyRes.json().catch(() => ({}));
+    throw new Error(errData.detail || errData.error || "Unsupported link or video unavailable");
+  }
+
+  const data: PrepareResponse = await proxyRes.json();
+  return data;
+}
+
+export async function probeJobReady(jobId: string): Promise<{ ready: boolean; status: number }> {
+  try {
+    const res = await fetch(`${FASTAPI_BASE_URL}/download/${jobId}`, {
+      method: "GET",
+    });
+    const status = res.status;
+    if (res.body && typeof res.body.cancel === "function") {
+      res.body.cancel().catch(() => {});
+    }
+    return { ready: status === 200, status };
+  } catch {
+    try {
+      const res = await fetch(`/api/download/${jobId}`);
+      const status = res.status;
+      if (res.body && typeof res.body.cancel === "function") {
+        res.body.cancel().catch(() => {});
+      }
+      return { ready: status === 200, status };
+    } catch {
+      return { ready: false, status: 500 };
+    }
+  }
+}
+
 /**
  * Helper to trigger automatic file download in the browser
  */
