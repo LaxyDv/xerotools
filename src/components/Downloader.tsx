@@ -7,26 +7,22 @@ export interface VideoMetadata {
   video_id?: string;
   thumbnail?: string;
   is_cached?: boolean;
+  job_id?: string;
 }
 
 export type DownloadStatus = "idle" | "checking" | "downloading" | "ready" | "error";
 
 const BASE_URL = "https://api.xero-backnode1.de5.net";
 
-/**
- * Robust fetch helper to call FastAPI endpoint with server-proxy fallback
- */
 async function postPrepare(formData: FormData) {
   try {
     const res = await fetch(`${BASE_URL}/prepare`, {
       method: "POST",
       body: formData,
     });
-    if (res.ok) {
-      return await res.json();
-    }
+    if (res.ok) return await res.json();
   } catch {
-    // If direct fetch encounters CORS or network constraints, fallback to server proxy
+    // Fallback to proxy if needed
   }
 
   const fallbackRes = await fetch("/api/prepare", {
@@ -44,27 +40,17 @@ async function postPrepare(formData: FormData) {
 async function fetchStatus(jobId: string) {
   try {
     const res = await fetch(`${BASE_URL}/status/${jobId}`);
-    if (res.ok) {
-      return await res.json();
-    }
+    if (res.ok) return await res.json();
   } catch {
     // Fallback to proxy
   }
 
   const fallbackRes = await fetch(`/api/status/${jobId}`);
-  if (!fallbackRes.ok) {
-    throw new Error("Failed to fetch live job status.");
-  }
+  if (!fallbackRes.ok) throw new Error("Failed to fetch live job status.");
   return await fallbackRes.json();
 }
 
-/**
- * Production-ready Downloader functional component with Smart Resume caching,
- * real-time progress polling (800ms), YouTube autoplay embed preview,
- * and dark-themed Tailwind CSS styling.
- */
 export function Downloader() {
-  // 1. STATE MANAGEMENT
   const [url, setUrl] = useState<string>("");
   const [resolution, setResolution] = useState<string>("720");
   const [type, setType] = useState<string>("video");
@@ -73,42 +59,36 @@ export function Downloader() {
   const [status, setStatus] = useState<DownloadStatus>("idle");
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
 
-  // Poll interval ref to manage and clear the polling interval cleanly
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Synchronous ref to prevent stale closures and rapid clicking race conditions
   const currentJobIdRef = useRef<string | null>(null);
   const prepareRequestIdRef = useRef<number>(0);
 
-  // 2. CORE LOGIC & API ENDPOINTS
-
-  /**
-   * Starts ultra-smooth polling every 800ms
-   */
   const startPolling = (targetJobId: string) => {
-    // Clear any existing interval
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
       pollIntervalRef.current = null;
     }
 
+    // 🚀 500ms polling for ultra-responsive real-time sync
     pollIntervalRef.current = setInterval(async () => {
       try {
         const data = await fetchStatus(targetJobId);
 
-        // Check if still polling for the active job
         if (currentJobIdRef.current !== targetJobId) return;
 
         if (typeof data.percent === "number") {
-          const rounded = Math.min(100, Math.max(0, Math.round(data.percent)));
-          setProgress(rounded);
+          // 🚀 EXACT 1:1 MIRROR: No Math.round(). Keep the exact decimal (e.g., 20.9)
+          const exactPercent = Math.min(100, Math.max(0, data.percent));
+          setProgress(exactPercent);
 
-          if (rounded >= 100 || data.status === "ready") {
+          if (exactPercent >= 100 || data.status === "ready") {
             setStatus("ready");
             if (pollIntervalRef.current) {
               clearInterval(pollIntervalRef.current);
               pollIntervalRef.current = null;
             }
+          } else {
+            setStatus("downloading");
           }
         } else if (data.status === "ready") {
           setProgress(100);
@@ -121,12 +101,9 @@ export function Downloader() {
       } catch {
         // Continue polling on transient errors
       }
-    }, 800);
+    }, 500);
   };
 
-  /**
-   * Handle preparing the video with Smart Resume logic
-   */
   const handlePrepare = async (targetUrl: string, targetResolution: string, targetType: string) => {
     const trimmed = targetUrl.trim();
     if (!trimmed) {
@@ -159,6 +136,7 @@ export function Downloader() {
       const isCached: boolean = Boolean(response.is_cached);
 
       const meta: VideoMetadata = {
+        job_id: receivedJobId,
         title: response.title,
         uploader: response.uploader,
         duration: response.duration,
@@ -172,17 +150,15 @@ export function Downloader() {
       currentJobIdRef.current = receivedJobId;
 
       if (isCached) {
-        // 🚀 INSTANT REAL-TIME FETCH: Immediately fetch live percentage right now
         try {
           const liveStatus = await fetchStatus(receivedJobId);
           if (requestId !== prepareRequestIdRef.current) return;
 
-          const livePercent =
-            typeof liveStatus.percent === "number"
-              ? Math.min(100, Math.max(0, Math.round(liveStatus.percent)))
-              : 0;
+          // 🚀 EXACT 1:1 MIRROR ON CACHE HIT: Get the exact decimal right now
+          const livePercent = typeof liveStatus.percent === "number"
+            ? Math.min(100, Math.max(0, liveStatus.percent))
+            : 0;
 
-          // Crucial: DO NOT reset progress to 0 when cached
           setProgress(livePercent);
 
           if (livePercent >= 100 || liveStatus.status === "ready") {
@@ -196,12 +172,10 @@ export function Downloader() {
             startPolling(receivedJobId);
           }
         } catch {
-          // If status fetch encounters transient issue, continue polling
           setStatus("downloading");
           startPolling(receivedJobId);
         }
       } else {
-        // If is_cached is false: new download
         setProgress(0);
         setStatus("downloading");
         startPolling(receivedJobId);
@@ -213,7 +187,6 @@ export function Downloader() {
     }
   };
 
-  // Debounced Trigger: 600ms debounce whenever url, resolution, or type changes
   useEffect(() => {
     const trimmed = url.trim();
     if (!trimmed) {
@@ -231,12 +204,11 @@ export function Downloader() {
 
     const timer = setTimeout(() => {
       handlePrepare(trimmed, resolution, type);
-    }, 600);
+    }, 500);
 
     return () => clearTimeout(timer);
   }, [url, resolution, type]);
 
-  // Cleanup: clear polling interval on component unmount
   useEffect(() => {
     return () => {
       if (pollIntervalRef.current) {
@@ -246,9 +218,6 @@ export function Downloader() {
     };
   }, []);
 
-  /**
-   * Handle triggering download when ready
-   */
   const handleDownload = () => {
     if (jobId && status === "ready") {
       window.location.href = `${BASE_URL}/download/${jobId}`;
@@ -259,11 +228,9 @@ export function Downloader() {
     (url.includes("youtube.com") || url.includes("youtu.be")) && Boolean(metadata?.video_id);
 
   return (
-    <div className="max-w-md mx-auto p-6 bg-slate-900 rounded-xl shadow-2xl text-white">
-      {/* Title */}
+    <div className="max-w-md mx-auto p-6 bg-slate-900 rounded-xl shadow-2xl text-white border border-slate-800">
       <h2 className="text-2xl font-bold mb-4 text-center">Multi-Platform Downloader</h2>
 
-      {/* URL Input */}
       <input
         type="text"
         value={url}
@@ -272,7 +239,6 @@ export function Downloader() {
         className="w-full p-3 mb-4 bg-slate-800 text-white rounded-lg border border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder-slate-400 text-sm"
       />
 
-      {/* Dropdowns for Resolution and Type */}
       <div className="flex gap-2 mb-4">
         <select
           value={resolution}
@@ -294,7 +260,6 @@ export function Downloader() {
         </select>
       </div>
 
-      {/* Metadata Card */}
       {metadata && (
         <div className="bg-slate-800 rounded-lg p-4 mb-6 border border-slate-700/60 shadow-lg">
           {metadata.title && (
@@ -303,7 +268,6 @@ export function Downloader() {
             </h3>
           )}
 
-          {/* YouTube Embed Player */}
           {isYouTube && metadata.video_id && status !== "checking" && (
             <div className="w-full my-3 rounded-md overflow-hidden bg-black shadow-md">
               <iframe
@@ -319,7 +283,6 @@ export function Downloader() {
             </div>
           )}
 
-          {/* Non-YouTube Thumbnail Preview */}
           {!isYouTube && metadata.thumbnail && (
             <div className="w-full h-44 my-3 rounded-md overflow-hidden bg-black relative group">
               <img
@@ -340,7 +303,6 @@ export function Downloader() {
         </div>
       )}
 
-      {/* Dynamic Progress Button & States */}
       <div>
         {status === "checking" && (
           <button
@@ -348,7 +310,7 @@ export function Downloader() {
             disabled
             className="w-full py-3.5 px-4 rounded-lg font-bold bg-slate-700 text-slate-300 animate-pulse text-center cursor-not-allowed text-sm"
           >
-            Checking cache &amp; live status...
+            Syncing live status...
           </button>
         )}
 
@@ -356,11 +318,14 @@ export function Downloader() {
           <div className="relative w-full py-3.5 px-4 rounded-lg font-bold bg-slate-800 border border-slate-700 text-white overflow-hidden shadow-inner">
             <div className="flex items-center justify-between text-sm">
               <span>Downloading...</span>
-              <span className="font-mono text-blue-400 font-extrabold">{progress}%</span>
+              {/* 🚀 EXACT DECIMAL DISPLAY: Shows exactly what backend sends (e.g., 20.9%) */}
+              <span className="font-mono text-blue-400 font-extrabold">
+                {Number(progress).toFixed(1)}%
+              </span>
             </div>
-            {/* Smooth blue progress bar at absolute bottom */}
+            {/* 🚀 EXACT WIDTH: Progress bar width matches the exact decimal (e.g., 20.9%) */}
             <div
-              className="absolute bottom-0 left-0 h-1.5 bg-blue-500 transition-all duration-500 ease-out"
+              className="absolute bottom-0 left-0 h-1.5 bg-blue-500 transition-all duration-300 ease-linear"
               style={{ width: `${progress}%` }}
             />
           </div>
