@@ -13,6 +13,7 @@ const Features = lazy(() => import("./pages/Features").then((m) => ({ default: m
 const About = lazy(() => import("./pages/About").then((m) => ({ default: m.About })));
 const Faq = lazy(() => import("./pages/Faq").then((m) => ({ default: m.Faq })));
 const MultiDownloader = lazy(() => import("./pages/MultiDownloader").then((m) => ({ default: m.MultiDownloader })));
+const DownloaderPage = lazy(() => import("./pages/DownloaderPage").then((m) => ({ default: m.DownloaderPage })));
 const BackgroundRemover = lazy(() => import("./pages/BackgroundRemover").then((m) => ({ default: m.BackgroundRemover })));
 const ResolutionUpscaler = lazy(() => import("./pages/ResolutionUpscaler").then((m) => ({ default: m.ResolutionUpscaler })));
 const ToolPage = lazy(() => import("./pages/ToolPage").then((m) => ({ default: m.ToolPage })));
@@ -50,6 +51,8 @@ export default function App() {
             {/* Dedicated Feature Pages */}
             <Route path="tools/multi-downloader" element={<MultiDownloader />} />
             <Route path="multi-downloader" element={<MultiDownloader />} />
+            <Route path="tools/downloader" element={<DownloaderPage />} />
+            <Route path="downloader" element={<DownloaderPage />} />
 
             <Route path="tools/bg-remover" element={<BackgroundRemover />} />
             <Route path="tools/background-remover" element={<BackgroundRemover />} />

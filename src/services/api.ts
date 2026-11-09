@@ -34,6 +34,7 @@ export interface PrepareResponse {
   duration: string;
   uploader: string;
   video_id: string;
+  is_cached?: boolean;
   view_count?: string | number;
   views?: string | number;
 }
