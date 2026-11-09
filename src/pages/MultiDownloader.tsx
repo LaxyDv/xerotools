@@ -24,6 +24,8 @@ import { Badge } from "@/components/common/Badge";
 
 import {
   prepareMedia,
+  getJobStatus,
+  JobStatusResponse,
   PrepareResponse,
 } from "../services/api";
 
@@ -60,6 +62,10 @@ export function MultiDownloader() {
   const [jobId, setJobId] = useState<string>("");
   const [videoId, setVideoId] = useState<string>("");
   const [prepareError, setPrepareError] = useState<string | null>(null);
+
+  // 2.5 Real-time Download Progress Tracking (FastAPI v9.0)
+  const [jobProgress, setJobProgress] = useState<JobStatusResponse | null>(null);
+  const [isStartingDownload, setIsStartingDownload] = useState(false);
 
   // 3. Auto-swap & Countdown State (2.5 seconds swap to video with sound on)
   const [swapToVideo, setSwapToVideo] = useState(false);
@@ -186,12 +192,52 @@ export function MultiDownloader() {
     };
   }, [prepareState, preparedData?.job_id, quality, downloadType]);
 
+  // Poll real-time progress from /status/:job_id (FastAPI v9.0)
+  useEffect(() => {
+    if (!jobId || prepareState !== "ready") {
+      setJobProgress(null);
+      return;
+    }
+
+    let isMounted = true;
+    let pollTimer: any = null;
+
+    async function pollStatus() {
+      try {
+        const res = await getJobStatus(jobId);
+        if (!isMounted) return;
+        setJobProgress(res);
+
+        if (res.status === "ready" || res.percent >= 100) {
+          return;
+        }
+      } catch {
+        // If status endpoint returns error or not ready yet, continue polling
+      }
+
+      if (isMounted) {
+        pollTimer = setTimeout(pollStatus, 1000);
+      }
+    }
+
+    pollStatus();
+
+    return () => {
+      isMounted = false;
+      if (pollTimer) clearTimeout(pollTimer);
+    };
+  }, [jobId, prepareState]);
+
   // 4. DOWNLOAD BUTTON HANDLER
   // When clicked: window.location.href = `https://api.xero-backnode1.de5.net/download/${job_id}`
   const handleDownloadClick = () => {
     if (!jobId) return;
+    setIsStartingDownload(true);
     const downloadUrl = `https://api.xero-backnode1.de5.net/download/${jobId}`;
     window.location.href = downloadUrl;
+    setTimeout(() => {
+      setIsStartingDownload(false);
+    }, 4000);
   };
 
   const handlePasteClipboard = async () => {
@@ -226,6 +272,8 @@ export function MultiDownloader() {
     setPrepareError(null);
     setSwapToVideo(false);
     setCountdown(null);
+    setJobProgress(null);
+    setIsStartingDownload(false);
   };
 
   return (
@@ -568,17 +616,63 @@ export function MultiDownloader() {
                 </div>
               </div>
 
-              {/* 4. DOWNLOAD BUTTON */}
+              {/* 4. DOWNLOAD BUTTON & LIVE PROGRESS */}
               {/* Show "Download Ready (720p)" button below the video player */}
               {/* When clicked: window.location.href = `https://api.xero-backnode1.de5.net/download/${job_id}` */}
               <div className="space-y-3 pt-1">
+                {/* Real-time background progress from /status/:job_id */}
+                {jobProgress && jobProgress.status !== "ready" && jobProgress.percent < 100 && (
+                  <div className="p-3.5 bg-[#EEF0F4] rounded-2xl border-2 border-[#0B0B14] space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#5B3DF5] animate-ping" />
+                        <span>
+                          {jobProgress.status === "processing"
+                            ? "Finalizing audio/video stream..."
+                            : `Pre-fetching to cache: ${Math.round(jobProgress.percent)}%`}
+                        </span>
+                      </div>
+                      {jobProgress.speed && (
+                        <span className="text-[#5B3DF5] font-black">{jobProgress.speed}</span>
+                      )}
+                    </div>
+                    <div className="w-full bg-white h-2.5 rounded-full border border-[#0B0B14] overflow-hidden">
+                      <div
+                        className="h-full bg-[#5B3DF5] transition-all duration-300"
+                        style={{ width: `${Math.max(6, Math.min(100, jobProgress.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {jobProgress && (jobProgress.status === "ready" || jobProgress.percent >= 100) && (
+                  <div className="p-2.5 bg-[#C8F751]/25 rounded-2xl border-2 border-[#0B0B14] flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
+                    <div className="flex items-center gap-2">
+                      <Check className="w-4 h-4 text-[#0B0B14] stroke-[3]" />
+                      <span>Stream 100% Cached in Memory &bull; Ready for Instant Save</span>
+                    </div>
+                    <span className="text-[11px] bg-[#C8F751] px-2 py-0.5 rounded-md border border-[#0B0B14]">
+                      Instant
+                    </span>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={handleDownloadClick}
                   className="w-full py-4 px-6 bg-[#C8F751] hover:bg-[#bdf337] text-[#0B0B14] rounded-2xl font-black text-lg border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[10px_10px_0px_#0B0B14] active:translate-x-[0px] active:translate-y-[0px] active:shadow-[2px_2px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
                 >
-                  <DownloadCloud className="w-6 h-6 stroke-[2.5]" />
-                  <span>Download Ready ({quality})</span>
+                  {isStartingDownload ? (
+                    <>
+                      <Loader2 className="w-6 h-6 animate-spin stroke-[2.5]" />
+                      <span>Saving File...</span>
+                    </>
+                  ) : (
+                    <>
+                      <DownloadCloud className="w-6 h-6 stroke-[2.5]" />
+                      <span>Download Ready ({quality})</span>
+                    </>
+                  )}
                 </button>
 
                 {/* Secondary Actions */}

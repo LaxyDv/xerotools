@@ -103,7 +103,44 @@ export async function prepareMedia(
   return data;
 }
 
-export async function probeJobReady(jobId: string): Promise<{ ready: boolean; status: number }> {
+export interface JobStatusResponse {
+  status: "starting" | "downloading" | "processing" | "ready" | "failed";
+  percent: number;
+  speed?: string;
+  filename?: string;
+  error?: string;
+}
+
+export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
+  try {
+    const directRes = await fetch(`${FASTAPI_BASE_URL}/status/${jobId}`);
+    if (directRes.ok) {
+      return await directRes.json();
+    }
+  } catch {
+    // fallback
+  }
+
+  const proxyRes = await fetch(`/api/status/${jobId}`);
+  if (proxyRes.ok) {
+    return await proxyRes.json();
+  }
+
+  throw new Error("Unable to check status");
+}
+
+export async function probeJobReady(jobId: string): Promise<{ ready: boolean; status: number; percent?: number; speed?: string; filename?: string }> {
+  // First attempt fast lightweight status check via /status/:jobId
+  try {
+    const jobStatus = await getJobStatus(jobId);
+    if (jobStatus.status === "ready" || jobStatus.percent >= 100) {
+      return { ready: true, status: 200, percent: 100, filename: jobStatus.filename };
+    }
+    return { ready: false, status: 408, percent: jobStatus.percent, speed: jobStatus.speed };
+  } catch {
+    // Fallback to checking download response header
+  }
+
   try {
     const res = await fetch(`${FASTAPI_BASE_URL}/download/${jobId}`, {
       method: "GET",

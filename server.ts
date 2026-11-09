@@ -184,6 +184,26 @@ app.get("/api/download/:jobId", async (req, res) => {
   }
 });
 
+// 0.2 Real-time progress status endpoint for v9.0
+app.get("/api/status/:jobId", async (req, res) => {
+  try {
+    const jobId = req.params.jobId;
+    if (!jobId) {
+      return res.status(400).json({ error: "Missing jobId." });
+    }
+
+    const response = await axios.get(`${FASTAPI_BASE_URL}/status/${jobId}`, {
+      timeout: 15000,
+    });
+
+    res.json(response.data);
+  } catch (err: any) {
+    const status = err.response?.status || 500;
+    const data = err.response?.data || { error: err.message };
+    res.status(status).json(data);
+  }
+});
+
 // 1. Multi Downloader proxy to live FastAPI backend with fallback & error inspection
 app.post("/api/download", upload.none(), async (req, res) => {
   try {
