@@ -10,31 +10,18 @@ export interface VideoMetadata {
   job_id?: string;
 }
 
-// 🚀 Added "merging" to explicitly track the ffmpeg combine step
 export type DownloadStatus = "idle" | "checking" | "downloading" | "merging" | "ready" | "error";
 
 const BASE_URL = "https://api.xero-backnode1.de5.net";
 
 async function postPrepare(formData: FormData) {
   try {
-    const res = await fetch(`${BASE_URL}/prepare`, {
-      method: "POST",
-      body: formData,
-    });
+    const res = await fetch(`${BASE_URL}/prepare`, { method: "POST", body: formData });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to proxy if needed
-  }
-
-  const fallbackRes = await fetch("/api/prepare", {
-    method: "POST",
-    body: formData,
-  });
-
-  if (!fallbackRes.ok) {
-    const err = await fallbackRes.json().catch(() => ({}));
-    throw new Error(err.detail || err.error || "Unsupported link or video unavailable.");
-  }
+  } catch {}
+  
+  const fallbackRes = await fetch("/api/prepare", { method: "POST", body: formData });
+  if (!fallbackRes.ok) throw new Error("Unsupported link or video unavailable.");
   return await fallbackRes.json();
 }
 
@@ -42,10 +29,8 @@ async function fetchStatus(jobId: string) {
   try {
     const res = await fetch(`${BASE_URL}/status/${jobId}`);
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback to proxy
-  }
-
+  } catch {}
+  
   const fallbackRes = await fetch(`/api/status/${jobId}`);
   if (!fallbackRes.ok) throw new Error("Failed to fetch live job status.");
   return await fallbackRes.json();
@@ -61,7 +46,7 @@ export function Downloader() {
   const [status, setStatus] = useState<DownloadStatus>("idle");
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
   
-  // 🚀 Controls the 1.5s delay for the video preview
+  // Controls the 1.5s delay for the video preview
   const [showVideoPreview, setShowVideoPreview] = useState<boolean>(false);
 
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -76,14 +61,12 @@ export function Downloader() {
     pollIntervalRef.current = setInterval(async () => {
       try {
         const data = await fetchStatus(targetJobId);
-
         if (currentJobIdRef.current !== targetJobId) return;
 
         if (typeof data.percent === "number") {
           const exactPercent = Math.min(100, Math.max(0, data.percent));
           setProgress(exactPercent);
 
-          // 🚀 EXPLICIT MERGE CHECK
           if (data.status === "merging") {
             setStatus("merging");
           } else if (exactPercent >= 100 || data.status === "ready") {
@@ -95,13 +78,6 @@ export function Downloader() {
           } else {
             setStatus("downloading");
           }
-        } else if (data.status === "ready") {
-          setProgress(100);
-          setStatus("ready");
-          if (pollIntervalRef.current) {
-            clearInterval(pollIntervalRef.current);
-            pollIntervalRef.current = null;
-          }
         }
       } catch {
         // Continue polling on transient errors
@@ -109,7 +85,7 @@ export function Downloader() {
     }, 500);
   };
 
-  // 🚀 MANUAL FETCH TRIGGER (Replaces auto-debounce)
+  // 🚀 MANUAL FETCH: Only runs when the button is clicked!
   const handleFetch = async () => {
     const trimmed = url.trim();
     if (!trimmed) return;
@@ -127,17 +103,16 @@ export function Downloader() {
       const receivedJobId: string = response.job_id;
       const isCached: boolean = Boolean(response.is_cached);
 
-      const meta: VideoMetadata = {
+      setMetadata({ 
         job_id: receivedJobId,
         title: response.title,
         uploader: response.uploader,
         duration: response.duration,
         video_id: response.video_id,
         thumbnail: response.thumbnail,
-        is_cached: isCached,
-      };
-
-      setMetadata(meta);
+        is_cached: isCached 
+      });
+      
       setJobId(receivedJobId);
       currentJobIdRef.current = receivedJobId;
 
@@ -163,7 +138,7 @@ export function Downloader() {
         setStatus("downloading");
         startPolling(receivedJobId);
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error("Prepare error:", err);
       setStatus("error");
     }
@@ -318,7 +293,7 @@ export function Downloader() {
         </div>
       )}
 
-      {/* 🚀 READY STATE: ONLY triggers when merge is 100% complete and .temp file is gone */}
+      {/* 🚀 READY STATE: ONLY triggers when merge is 100% complete */}
       {status === "ready" && (
         <button
           onClick={handleDownload}
