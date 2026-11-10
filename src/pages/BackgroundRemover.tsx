@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, ChangeEvent } from "react";
+import { useState, useRef, ChangeEvent } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "motion/react";
 import {
@@ -10,30 +10,10 @@ import {
   AlertCircle,
   Loader2,
   RotateCcw,
-  Sliders,
   Palette,
-  Image as ImageIcon,
-  Layers,
-  ZoomIn,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import { removeBackground, triggerBrowserDownload, FASTAPI_BASE_URL } from "../services/api";
-
-// Sample test presets
-const SAMPLE_PRESETS = [
-  {
-    name: "Product Sneaker",
-    thumb: "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=600&auto=format&fit=crop&q=80",
-  },
-  {
-    name: "Model Portrait",
-    thumb: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=600&auto=format&fit=crop&q=80",
-  },
-  {
-    name: "Cute Pet",
-    thumb: "https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=600&auto=format&fit=crop&q=80",
-  },
-];
 
 const BG_COLORS = [
   { name: "Transparent", value: "transparent", type: "pattern" },
@@ -62,26 +42,6 @@ export function BackgroundRemover() {
   const [sliderPos, setSliderPos] = useState<number>(50); // percentage 0 - 100
   const [isDraggingSlider, setIsDraggingSlider] = useState(false);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
-
-  // Load sample image
-  const handleLoadSample = async (sampleUrl: string, sampleName: string) => {
-    try {
-      setStatus("processing");
-      setErrorMessage(null);
-      setOriginalImageUrl(sampleUrl);
-
-      const resp = await fetch(sampleUrl);
-      const blob = await resp.blob();
-      const file = new File([blob], `${sampleName.toLowerCase().replace(/\s+/g, "-")}.jpg`, {
-        type: "image/jpeg",
-      });
-      setSelectedFile(file);
-      await processImage(file);
-    } catch {
-      setStatus("error");
-      setErrorMessage("Could not load sample image. Please upload a local file.");
-    }
-  };
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -113,7 +73,7 @@ export function BackgroundRemover() {
           const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
           const data = imgData.data;
 
-          // Sample background color from corners (top-left, top-right, bottom-left, bottom-right)
+          // Sample background color from corners
           const cornerPixels = [
             [0, 0],
             [canvas.width - 1, 0],
@@ -142,7 +102,6 @@ export function BackgroundRemover() {
             const g = data[i + 1];
             const b = data[i + 2];
 
-            // Euclidean distance in RGB color space
             const dist = Math.sqrt(
               Math.pow(r - avgR, 2) + Math.pow(g - avgG, 2) + Math.pow(b - avgB, 2)
             );
@@ -150,7 +109,6 @@ export function BackgroundRemover() {
             if (dist < threshold) {
               data[i + 3] = 0; // Fully transparent
             } else if (dist < threshold + feather) {
-              // Smooth feather gradient on edges
               const alphaRatio = (dist - threshold) / feather;
               data[i + 3] = Math.round(data[i + 3] * alphaRatio);
             }
@@ -212,7 +170,6 @@ export function BackgroundRemover() {
   const handleDownloadComposite = () => {
     if (!resultImageUrl) return;
 
-    // If transparent and we have the exact output blob from FastAPI, trigger direct download
     if (activeBg.value === "transparent" && resultBlob) {
       triggerBrowserDownload(resultBlob, resultFileName);
       return;
@@ -228,7 +185,6 @@ export function BackgroundRemover() {
       canvas.width = img.width;
       canvas.height = img.height;
 
-      // Fill background if not transparent
       if (activeBg.value !== "transparent") {
         if (activeBg.type === "gradient") {
           const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
@@ -260,24 +216,21 @@ export function BackgroundRemover() {
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-12">
       {/* Top Navigation */}
-      <div className="flex items-center justify-between mb-8">
+      <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 mb-6 sm:mb-8">
         <Link
           to="/"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-white text-[#0B0B14] font-bold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[3px_3px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] transition-all cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-white text-[#0B0B14] font-bold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[3px_3px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] transition-all cursor-pointer z-10"
         >
           <ArrowLeft className="w-4 h-4 stroke-[2.5]" />
           <span>Back</span>
         </Link>
-
-        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] text-xs font-mono font-bold text-[#0B0B14]">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#C8F751] animate-pulse border border-[#0B0B14]" />
-          <span>FastAPI Backend Online</span>
+        <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
+          <Badge>POWERED BY XQD</Badge>
         </div>
       </div>
 
       {/* Header */}
       <div className="text-center max-w-3xl mx-auto mb-10">
-        <Badge className="mb-4">POWERED BY XQD</Badge>
         <h1 className="text-4xl sm:text-6xl font-extrabold text-[#0B0B14] tracking-[-0.04em] mb-4">
           Background <span className="bg-[#C8F751] text-[#0B0B14] px-3 py-0.5 rounded-2xl shadow-[4px_4px_0px_#0B0B14] inline-block -rotate-1">Remover</span>
         </h1>
@@ -286,29 +239,8 @@ export function BackgroundRemover() {
         </p>
       </div>
 
-      {/* Preset Samples */}
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-8">
-        <span className="text-xs font-mono font-bold uppercase text-[#3B3D4D]">Quick Test Presets:</span>
-        <div className="flex flex-wrap gap-2 justify-center">
-          {SAMPLE_PRESETS.map((sample) => (
-            <button
-              key={sample.name}
-              onClick={() => handleLoadSample(sample.thumb, sample.name)}
-              className="px-3.5 py-1.5 bg-white hover:bg-[#EEF0F4] text-[#0B0B14] text-xs font-bold rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] transition-all cursor-pointer flex items-center gap-2"
-            >
-              <img
-                src={sample.thumb}
-                alt={sample.name}
-                className="w-5 h-5 rounded-md object-cover border border-[#0B0B14]"
-              />
-              <span>{sample.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
       {/* Main Interaction Card */}
-      <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12">
+      <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10">
         {status !== "success" ? (
           <div className="max-w-2xl mx-auto space-y-6">
             {/* Upload Zone */}
@@ -338,7 +270,7 @@ export function BackgroundRemover() {
                   </div>
                   <div>
                     <p className="font-extrabold text-[#0B0B14] text-base">
-                      {selectedFile ? selectedFile.name : "Sample Image Selected"}
+                      {selectedFile ? selectedFile.name : "Image Selected"}
                     </p>
                     <p className="text-xs font-mono text-[#3B3D4D] mt-1">
                       Click to choose another photo or click Remove Background below
@@ -563,39 +495,6 @@ export function BackgroundRemover() {
             </div>
           </div>
         )}
-      </div>
-
-      {/* Feature Highlights Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-3xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#C8F751] border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]">
-            <Layers className="w-5 h-5 text-[#0B0B14]" />
-          </div>
-          <h3 className="text-lg font-extrabold mb-1">Hair & Fine Edge Precision</h3>
-          <p className="text-xs text-[#3B3D4D] leading-relaxed">
-            Our segmentation models preserve whisker strands, flyaway hairs, complex jewelry, and semi-transparent fabric with edge feathering.
-          </p>
-        </div>
-
-        <div className="bg-white p-6 rounded-3xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#5B3DF5] text-white border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]">
-            <Sparkles className="w-5 h-5 text-white" />
-          </div>
-          <h3 className="text-lg font-extrabold mb-1">100% Watermark Free</h3>
-          <p className="text-xs text-[#3B3D4D] leading-relaxed">
-            Unlike Canva or remove.bg that charge money or downsample your output, XeroTools exports your file in full resolution with zero watermarks.
-          </p>
-        </div>
-
-        <div className="bg-white p-6 rounded-3xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#FF7A3D] text-white border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]">
-            <ZoomIn className="w-5 h-5 text-white" />
-          </div>
-          <h3 className="text-lg font-extrabold mb-1">Instant Backdrop Swap</h3>
-          <p className="text-xs text-[#3B3D4D] leading-relaxed">
-            Export directly as a transparent PNG or select studio white, e-commerce black, or bold brand gradients right within the editor.
-          </p>
-        </div>
       </div>
     </div>
   );

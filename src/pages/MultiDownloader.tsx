@@ -359,10 +359,6 @@ export function MultiDownloader() {
         <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
           <Badge>POWERED BY XQD</Badge>
         </div>
-        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] text-xs font-mono font-bold text-[#0B0B14] z-10">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#C8F751] animate-pulse border border-[#0B0B14]" />
-          <span>12/12 Backends Online</span>
-        </div>
       </div>
 
       <div className="text-center max-w-3xl mx-auto mb-10">
@@ -408,46 +404,7 @@ export function MultiDownloader() {
             </div>
           </div>
 
-          {/* 🚀 QUALITY SELECTOR (Shows ONLY for YouTube, BEFORE fetching) */}
-          {url.trim() && platformInfo.isYouTube && (prepareState === "idle" || prepareState === "error") && (
-            <div className="space-y-2 p-4 bg-[#EEF0F4] rounded-2xl border-2 border-[#0B0B14]">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
-                  Select Download Quality
-                </label>
-                <span className="text-[11px] font-mono text-[#5B3DF5] font-bold flex items-center gap-1">
-                  <span>Active: {quality}</span>
-                </span>
-              </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
-                {QUALITY_OPTIONS.map((item) => {
-                  const isSelected = quality === item.label;
-                  return (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        if (quality === item.label) return;
-                        setQuality(item.label);
-                      }}
-                      className={`py-2.5 px-3 rounded-xl border-2 text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
-                        isSelected
-                          ? "bg-[#0B0B14] text-white border-[#0B0B14] shadow-[3px_3px_0px_#5B3DF5] -translate-y-0.5"
-                          : "bg-white hover:bg-slate-50 text-[#0B0B14] border-[#0B0B14]"
-                      }`}
-                    >
-                      <span className="text-sm font-black tracking-tight">{item.label}</span>
-                      <span className={`text-[10px] font-mono font-bold ${isSelected ? "text-[#C8F751]" : "text-[#3B3D4D]"}`}>
-                        {item.desc}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
 
           {/* 🚀 MANUAL FETCH BUTTON (No emojis) */}
           {(prepareState === "idle" || prepareState === "error") && url.trim() && (
@@ -583,35 +540,7 @@ export function MultiDownloader() {
                 </div>
               </div>
 
-              {/* Quality Selector (After Fetch, Disabled during download, YouTube ONLY) */}
-              {platformInfo.isYouTube && (
-                <div className="space-y-2 p-4 bg-[#EEF0F4] rounded-2xl border-2 border-[#0B0B14]">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">Select Download Quality</label>
-                    <span className="text-[11px] font-mono text-[#5B3DF5] font-bold flex items-center gap-1">
-                      {isPreparingQuality && <Loader2 className="w-3 h-3 animate-spin text-[#5B3DF5]" />}
-                      <span>Active: {quality}</span>
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {QUALITY_OPTIONS.map((item) => {
-                      const isSelected = quality === item.label;
-                      return (
-                        <button 
-                          key={item.label} 
-                          type="button" 
-                          disabled={isBusy}
-                          onClick={(e) => { e.preventDefault(); if (quality === item.label || isBusy) return; setQuality(item.label); }} 
-                          className={`py-2.5 px-3 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center ${isSelected ? "bg-[#0B0B14] text-white border-[#0B0B14] shadow-[3px_3px_0px_#5B3DF5] -translate-y-0.5" : "bg-white hover:bg-slate-50 text-[#0B0B14] border-[#0B0B14] disabled:opacity-50 disabled:cursor-not-allowed"}`}
-                        >
-                          <span className="text-sm font-black tracking-tight">{item.label}</span>
-                          <span className={`text-[10px] font-mono font-bold ${isSelected ? "text-[#C8F751]" : "text-[#3B3D4D]"}`}>{item.desc}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+
 
               <div className="space-y-3 pt-1">
                 <button
@@ -652,23 +581,6 @@ export function MultiDownloader() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-12">
-        <div className="bg-[#5B3DF5] text-white p-7 rounded-[28px] border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-white text-[#0B0B14] border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]"><Play className="w-5 h-5 text-[#5B3DF5] fill-[#5B3DF5]" /></div>
-          <h3 className="text-xl font-extrabold mb-2">1.5s Instant Video Swap</h3>
-          <p className="text-sm text-white/90 leading-relaxed">High-res preview renders instantly, then seamlessly transitions to an unmuted autoplay video stream after exactly 1.5 seconds.</p>
-        </div>
-        <div className="bg-[#C8F751] text-[#0B0B14] p-7 rounded-[28px] border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-white text-[#0B0B14] border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]"><DownloadCloud className="w-5 h-5 text-[#0B0B14]" /></div>
-          <h3 className="text-xl font-extrabold mb-2">Zero-Wait Direct Download</h3>
-          <p className="text-sm text-[#0B0B14]/85 leading-relaxed">By pre-fetching your file while you preview the clip, the Download Ready button saves directly with no waiting.</p>
-        </div>
-        <div className="bg-white text-[#0B0B14] p-7 rounded-[28px] border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#0B0B14] text-white border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#5B3DF5]"><Film className="w-5 h-5 text-[#C8F751]" /></div>
-          <h3 className="text-xl font-extrabold mb-2">Guaranteed Audio Merge</h3>
-          <p className="text-sm text-[#3B3D4D] leading-relaxed">The system explicitly waits for ffmpeg to finish merging audio and video before allowing download. No more silent videos!</p>
-        </div>
-      </div>
     </div>
   );
 }

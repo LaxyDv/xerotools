@@ -60,7 +60,7 @@ export function triggerDirectJobDownload(jobId: string, filename?: string): void
 
 export async function prepareMedia(
   url: string,
-  resolution: "720" | "1080" | "1440" = "1080",
+  resolution: "420" | "720" | "1080" | "1440" | string = "1080",
   type: "video" | "audio" = "video"
 ): Promise<PrepareResponse> {
   const cleanUrl = url.trim();

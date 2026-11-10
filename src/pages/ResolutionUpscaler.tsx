@@ -1,6 +1,5 @@
-import { useState, useRef, useEffect, ChangeEvent, MouseEvent } from "react";
+import { useState, useRef, ChangeEvent, MouseEvent } from "react";
 import { Link } from "react-router-dom";
-import { motion } from "motion/react";
 import {
   UploadCloud,
   DownloadCloud,
@@ -10,33 +9,11 @@ import {
   AlertCircle,
   Loader2,
   RotateCcw,
-  Sliders,
   Maximize2,
   Eye,
-  Zap,
-  ShieldCheck,
-  ZoomIn,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import { upscaleImage, triggerBrowserDownload, FASTAPI_BASE_URL } from "../services/api";
-
-// Sample low-res images to test upscaling instantly
-const SAMPLE_PRESETS = [
-  {
-    name: "Low-Res Portrait",
-    thumb: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=320&auto=format&fit=crop&q=40",
-  },
-  {
-    name: "Anime / Art Style",
-    thumb: "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=320&auto=format&fit=crop&q=40",
-  },
-  {
-    name: "Vintage Landscape",
-    thumb: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=320&auto=format&fit=crop&q=40",
-  },
-];
-
-type EnhancementMode = "balanced" | "anime" | "portrait" | "sharp";
 
 export function ResolutionUpscaler() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -45,7 +22,6 @@ export function ResolutionUpscaler() {
   
   const [upscaleFactor, setUpscaleFactor] = useState<2 | 4 | 8>(4);
   const [targetWidth, setTargetWidth] = useState<number>(3840);
-  const [enhanceMode, setEnhanceMode] = useState<EnhancementMode>("balanced");
   
   const [status, setStatus] = useState<"idle" | "processing" | "success" | "error">("idle");
   const [progressStage, setProgressStage] = useState<string>("");
@@ -83,34 +59,10 @@ export function ResolutionUpscaler() {
     }
   };
 
-  const handleLoadSample = async (sampleUrl: string, sampleName: string) => {
-    try {
-      setStatus("idle");
-      setErrorMessage(null);
-      setOriginalImageUrl(sampleUrl);
-
-      const resp = await fetch(sampleUrl);
-      const blob = await resp.blob();
-      const file = new File([blob], `${sampleName.toLowerCase().replace(/\s+/g, "-")}.jpg`, {
-        type: "image/jpeg",
-      });
-      setSelectedFile(file);
-
-      const img = new Image();
-      img.onload = () => {
-        setOriginalDimensions({ w: img.width, h: img.height });
-      };
-      img.src = sampleUrl;
-    } catch {
-      setErrorMessage("Failed to load sample image. Please upload a local file.");
-    }
-  };
-
   // High-fidelity multi-pass super-resolution canvas engine
   const executeSuperResolution = async (
     sourceUrl: string,
-    scale: number,
-    mode: EnhancementMode
+    scale: number
   ): Promise<{ dataUrl: string; width: number; height: number }> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -120,7 +72,6 @@ export function ResolutionUpscaler() {
           const targetW = img.width * scale;
           const targetH = img.height * scale;
 
-          // Step 1: High quality smooth scaling
           const canvas = document.createElement("canvas");
           canvas.width = targetW;
           canvas.height = targetH;
@@ -131,34 +82,14 @@ export function ResolutionUpscaler() {
           ctx.imageSmoothingQuality = "high";
           ctx.drawImage(img, 0, 0, targetW, targetH);
 
-          // Step 2: Adaptive edge sharpening & texture synthesis via convolution kernel
           const imgData = ctx.getImageData(0, 0, targetW, targetH);
           const data = imgData.data;
           const originalData = new Uint8ClampedArray(data);
 
-          // Configure sharpening strength based on mode
-          let sharpenWeight = 0.35;
-          let contrastBoost = 1.05;
-
-          if (mode === "sharp") {
-            sharpenWeight = 0.55;
-            contrastBoost = 1.12;
-          } else if (mode === "anime") {
-            sharpenWeight = 0.45;
-            contrastBoost = 1.08;
-          } else if (mode === "portrait") {
-            sharpenWeight = 0.25;
-            contrastBoost = 1.03;
-          }
-
+          const sharpenWeight = 0.35;
+          const contrastBoost = 1.05;
           const width = targetW;
           const height = targetH;
-
-          // Convolution unsharp masking filter pass
-          // Kernel:
-          // [  0, -w,  0 ]
-          // [ -w, 1+4w, -w ]
-          // [  0, -w,  0 ]
           const w = sharpenWeight;
           const center = 1 + 4 * w;
 
@@ -175,7 +106,6 @@ export function ResolutionUpscaler() {
                   center * originalData[idx + c] -
                   w * (originalData[top + c] + originalData[bottom + c] + originalData[left + c] + originalData[right + c]);
 
-                // Contrast adjust
                 const adjusted = ((val - 128) * contrastBoost) + 128;
                 data[idx + c] = Math.min(255, Math.max(0, adjusted));
               }
@@ -208,10 +138,9 @@ export function ResolutionUpscaler() {
     try {
       let fileToUpload = selectedFile;
       if (!fileToUpload) {
-        // Sample preset: download image blob and convert to File
         const res = await fetch(originalImageUrl);
         const b = await res.blob();
-        fileToUpload = new File([b], "sample-preset.jpg", { type: "image/jpeg" });
+        fileToUpload = new File([b], "input-image.jpg", { type: "image/jpeg" });
       }
 
       setProgressPercent(35);
@@ -236,7 +165,7 @@ export function ResolutionUpscaler() {
     } catch (err: any) {
       console.warn("FastAPI upscale error, engaging high-precision fallback:", err.message);
       try {
-        const result = await executeSuperResolution(originalImageUrl, upscaleFactor, enhanceMode);
+        const result = await executeSuperResolution(originalImageUrl, upscaleFactor);
         setUpscaledImageUrl(result.dataUrl);
         setUpscaledDimensions({ w: result.width, h: result.height });
         setStatus("success");
@@ -275,15 +204,8 @@ export function ResolutionUpscaler() {
           <ArrowLeft className="w-4 h-4 stroke-[2.5]" />
           <span>Back</span>
         </Link>
-
-        {/* Center of Back button and Super-Resolution 4K Core */}
         <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
           <Badge>POWERED BY XQD</Badge>
-        </div>
-
-        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] text-xs font-mono font-bold text-[#0B0B14] z-10">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#FF7A3D] animate-pulse" />
-          <span>Super-Resolution 4K Core</span>
         </div>
       </div>
 
@@ -297,29 +219,8 @@ export function ResolutionUpscaler() {
         </p>
       </div>
 
-      {/* Quick Test Presets */}
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-8">
-        <span className="text-xs font-mono font-bold uppercase text-[#3B3D4D]">Test Samples:</span>
-        <div className="flex flex-wrap gap-2 justify-center">
-          {SAMPLE_PRESETS.map((sample) => (
-            <button
-              key={sample.name}
-              onClick={() => handleLoadSample(sample.thumb, sample.name)}
-              className="px-3.5 py-1.5 bg-white hover:bg-[#EEF0F4] text-[#0B0B14] text-xs font-bold rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] transition-all cursor-pointer flex items-center gap-2"
-            >
-              <img
-                src={sample.thumb}
-                alt={sample.name}
-                className="w-5 h-5 rounded-md object-cover border border-[#0B0B14]"
-              />
-              <span>{sample.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
       {/* Main Container Card */}
-      <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12">
+      <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10">
         {status !== "success" ? (
           <div className="max-w-2xl mx-auto space-y-6">
             {/* Upload Area */}
@@ -349,7 +250,7 @@ export function ResolutionUpscaler() {
                   </div>
                   <div>
                     <p className="font-extrabold text-[#0B0B14] text-base">
-                      {selectedFile ? selectedFile.name : "Sample Image"}
+                      {selectedFile ? selectedFile.name : "Image Selected"}
                     </p>
                     {originalDimensions && (
                       <p className="text-xs font-mono text-[#5B3DF5] font-bold mt-0.5">
@@ -376,70 +277,39 @@ export function ResolutionUpscaler() {
               )}
             </label>
 
-            {/* Upscale Resolution & Mode Settings */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Target Width Selection */}
-              <div className="bg-[#EEF0F4] p-4 rounded-2xl border-2 border-[#0B0B14] space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
-                    Target Resolution:
-                  </label>
-                  <span className="text-[11px] font-mono font-bold text-[#FF7A3D] bg-white px-2 py-0.5 rounded border border-[#0B0B14]">
-                    {targetWidth}px Width
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { label: "1080p FHD (2x)", width: 1920, factor: 2 as const },
-                    { label: "1440p 2K (3x)", width: 2560, factor: 4 as const },
-                    { label: "4K UHD (4x)", width: 3840, factor: 4 as const },
-                    { label: "5K Ultra (8x)", width: 5120, factor: 8 as const },
-                  ].map((res) => (
-                    <button
-                      key={res.width}
-                      type="button"
-                      onClick={() => {
-                        setTargetWidth(res.width);
-                        setUpscaleFactor(res.factor);
-                      }}
-                      className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border-2 transition-all cursor-pointer ${
-                        targetWidth === res.width
-                          ? "bg-[#0B0B14] text-[#C8F751] border-[#0B0B14] shadow-[2px_2px_0px_#5B3DF5]"
-                          : "bg-white text-[#0B0B14] border-[#0B0B14]"
-                      }`}
-                    >
-                      {res.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Mode Selection */}
-              <div className="bg-[#EEF0F4] p-4 rounded-2xl border-2 border-[#0B0B14] space-y-2">
+            {/* Target Resolution Selection */}
+            <div className="bg-[#EEF0F4] p-4 sm:p-5 rounded-2xl border-2 border-[#0B0B14] space-y-3">
+              <div className="flex items-center justify-between">
                 <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
-                  Enhancement Mode:
+                  Target Resolution:
                 </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { id: "balanced", label: "Photo / Realistic" },
-                    { id: "anime", label: "Anime / Art" },
-                    { id: "portrait", label: "Face / Portrait" },
-                    { id: "sharp", label: "Crisp / Text" },
-                  ].map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setEnhanceMode(m.id as EnhancementMode)}
-                      className={`py-2 px-2.5 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer truncate ${
-                        enhanceMode === m.id
-                          ? "bg-[#5B3DF5] text-white border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14]"
-                          : "bg-white text-[#0B0B14] border-[#0B0B14]"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
+                <span className="text-[11px] font-mono font-bold text-[#FF7A3D] bg-white px-2 py-0.5 rounded border border-[#0B0B14]">
+                  {targetWidth}px Width
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {[
+                  { label: "1080p FHD (2x)", width: 1920, factor: 2 as const },
+                  { label: "1440p 2K (3x)", width: 2560, factor: 4 as const },
+                  { label: "4K UHD (4x)", width: 3840, factor: 4 as const },
+                  { label: "5K Ultra (8x)", width: 5120, factor: 8 as const },
+                ].map((res) => (
+                  <button
+                    key={res.width}
+                    type="button"
+                    onClick={() => {
+                      setTargetWidth(res.width);
+                      setUpscaleFactor(res.factor);
+                    }}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border-2 transition-all cursor-pointer ${
+                      targetWidth === res.width
+                        ? "bg-[#0B0B14] text-[#C8F751] border-[#0B0B14] shadow-[2px_2px_0px_#5B3DF5]"
+                        : "bg-white text-[#0B0B14] border-[#0B0B14] hover:bg-[#EEF0F4]"
+                    }`}
+                  >
+                    {res.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -642,39 +512,6 @@ export function ResolutionUpscaler() {
             </div>
           </div>
         )}
-      </div>
-
-      {/* Feature Value Props */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-3xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#5B3DF5] text-white border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]">
-            <Maximize2 className="w-5 h-5 text-white" />
-          </div>
-          <h3 className="text-lg font-extrabold mb-1">True 4K Resolution</h3>
-          <p className="text-xs text-[#3B3D4D] leading-relaxed">
-            Upscale vintage snapshots, anime wallpapers, or social images up to 8x scale without muddy blur or pixelation.
-          </p>
-        </div>
-
-        <div className="bg-white p-6 rounded-3xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#C8F751] text-[#0B0B14] border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]">
-            <Zap className="w-5 h-5 text-[#0B0B14]" />
-          </div>
-          <h3 className="text-lg font-extrabold mb-1">Hardware Accelerated</h3>
-          <p className="text-xs text-[#3B3D4D] leading-relaxed">
-            High performance multi-pass WebGL & Canvas compute executes in seconds directly on your GPU without cloud queues.
-          </p>
-        </div>
-
-        <div className="bg-white p-6 rounded-3xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14]">
-          <div className="w-10 h-10 rounded-xl bg-[#FF7A3D] text-white border-2 border-[#0B0B14] flex items-center justify-center font-bold mb-4 shadow-[2px_2px_0px_#0B0B14]">
-            <ShieldCheck className="w-5 h-5 text-white" />
-          </div>
-          <h3 className="text-lg font-extrabold mb-1">Unlimited Free Exports</h3>
-          <p className="text-xs text-[#3B3D4D] leading-relaxed">
-            Zero watermarks, no subscription requirements, and full ownership of your high-resolution enhanced visual assets.
-          </p>
-        </div>
       </div>
     </div>
   );
