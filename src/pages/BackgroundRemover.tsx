@@ -1,4 +1,4 @@
-import { useState, useRef, ChangeEvent } from "react";
+import { useState, useRef, ChangeEvent, DragEvent } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "motion/react";
 import {
@@ -32,10 +32,11 @@ export function BackgroundRemover() {
   const [originalImageUrl, setOriginalImageUrl] = useState<string | null>(null);
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const [resultBlob, setResultBlob] = useState<Blob | null>(null);
-  const [resultFileName, setResultFileName] = useState<string>("cutout-transparent.png");
-  const [progressStage, setProgressStage] = useState<string>("Uploading to FastAPI server...");
+  const [resultFileName, setResultFileName] = useState<string>("xero-bg-removed.png");
+  const [progressStage, setProgressStage] = useState<string>("Uploading to image server...");
   const [status, setStatus] = useState<"idle" | "processing" | "success" | "error">("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   
   // Customization
   const [activeBg, setActiveBg] = useState(BG_COLORS[0]);
@@ -43,9 +44,56 @@ export function BackgroundRemover() {
   const [isDraggingSlider, setIsDraggingSlider] = useState(false);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
+  const validateFile = (file: File): boolean => {
+    const allowed = [".png", ".jpg", ".jpeg", ".webp"];
+    const nameLower = file.name.toLowerCase();
+    const isAllowed = allowed.some((ext) => nameLower.endsWith(ext));
+    if (!isAllowed) {
+      setErrorMessage("Invalid file format. Allowed formats: .png, .jpg, .jpeg, .webp only.");
+      setStatus("error");
+      return false;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setErrorMessage("File size exceeds maximum allowed limit of 15MB.");
+      setStatus("error");
+      return false;
+    }
+    return true;
+  };
+
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
+      if (!validateFile(file)) return;
+      setSelectedFile(file);
+      const previewUrl = URL.createObjectURL(file);
+      setOriginalImageUrl(previewUrl);
+      setStatus("idle");
+      setResultImageUrl(null);
+      setErrorMessage(null);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+  };
+
+  const handleDrop = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      const file = e.dataTransfer.files[0];
+      if (!validateFile(file)) return;
       setSelectedFile(file);
       const previewUrl = URL.createObjectURL(file);
       setOriginalImageUrl(previewUrl);
@@ -134,19 +182,21 @@ export function BackgroundRemover() {
     const file = fileToProcess || selectedFile;
     if (!file) return;
 
+    if (!validateFile(file)) return;
+
     setStatus("processing");
     setErrorMessage(null);
     setResultImageUrl(null);
-    setProgressStage("Uploading image to FastAPI server...");
+    setProgressStage("Uploading image to server...");
 
     try {
       const result = await removeBackground(file, (stage) => setProgressStage(stage));
       setResultImageUrl(result.url);
       setResultBlob(result.blob);
-      setResultFileName(result.fileName);
+      setResultFileName("xero-bg-removed.png");
       setStatus("success");
     } catch (err: any) {
-      console.warn("FastAPI remove-bg failed, using high-precision fallback:", err.message);
+      console.warn("remove-bg failed, using high-precision fallback:", err.message);
       try {
         const clientResult = await clientSideSmartSegmentation(file);
         setResultImageUrl(clientResult);
@@ -171,7 +221,7 @@ export function BackgroundRemover() {
     if (!resultImageUrl) return;
 
     if (activeBg.value === "transparent" && resultBlob) {
-      triggerBrowserDownload(resultBlob, resultFileName);
+      triggerBrowserDownload(resultBlob, "xero-bg-removed.png");
       return;
     }
 
@@ -206,7 +256,7 @@ export function BackgroundRemover() {
 
       canvas.toBlob((blob) => {
         if (blob) {
-          triggerBrowserDownload(blob, resultFileName.replace(".png", `-${activeBg.name.toLowerCase().replace(/\s+/g, "-")}.png`));
+          triggerBrowserDownload(blob, "xero-bg-removed.png");
         }
       }, "image/png");
     };
@@ -235,7 +285,7 @@ export function BackgroundRemover() {
           Background <span className="bg-[#C8F751] text-[#0B0B14] px-3 py-0.5 rounded-2xl shadow-[4px_4px_0px_#0B0B14] inline-block -rotate-1">Remover</span>
         </h1>
         <p className="text-base sm:text-xl text-[#3B3D4D] font-medium leading-relaxed">
-          Erase backgrounds in 5-10 seconds with sub-pixel edge detection. Completely free, no watermarks, and 100% full original resolution export.
+          Erase backgrounds in seconds with sub-pixel edge detection. Completely free, no watermarks, and 100% full original resolution export.
         </p>
       </div>
 
@@ -245,8 +295,13 @@ export function BackgroundRemover() {
           <div className="max-w-2xl mx-auto space-y-6">
             {/* Upload Zone */}
             <label
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
               className={`flex flex-col items-center justify-center w-full min-h-[280px] border-3 border-dashed rounded-3xl cursor-pointer transition-all p-8 text-center relative ${
-                selectedFile
+                isDraggingFile
+                  ? "border-[#5B3DF5] bg-[#5B3DF5]/15 scale-[1.01] shadow-[6px_6px_0px_#5B3DF5]"
+                  : selectedFile
                   ? "border-[#5B3DF5] bg-[#5B3DF5]/5"
                   : "border-[#0B0B14] hover:bg-[#EEF0F4]"
               }`}
@@ -273,20 +328,22 @@ export function BackgroundRemover() {
                       {selectedFile ? selectedFile.name : "Image Selected"}
                     </p>
                     <p className="text-xs font-mono text-[#3B3D4D] mt-1">
-                      Click to choose another photo or click Remove Background below
+                      Click or drop another photo here to change image
                     </p>
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center">
-                  <div className="w-16 h-16 rounded-2xl bg-[#C8F751] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mb-4">
-                    <UploadCloud className="w-8 h-8 text-[#0B0B14] stroke-[2.5]" />
+                  <div className={`w-16 h-16 rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mb-4 transition-all ${
+                    isDraggingFile ? "bg-[#5B3DF5] text-white scale-110" : "bg-[#C8F751] text-[#0B0B14]"
+                  }`}>
+                    <UploadCloud className="w-8 h-8 stroke-[2.5]" />
                   </div>
                   <h3 className="text-xl font-extrabold text-[#0B0B14] mb-1">
-                    Drag and drop your photo here
+                    {isDraggingFile ? "Drop image file here!" : "Drag and drop your photo here"}
                   </h3>
                   <p className="text-sm text-[#3B3D4D] font-medium mb-3">
-                    or click to browse from your computer or camera roll
+                    {isDraggingFile ? "Release to load photo into eraser" : "or click to browse from your computer or camera roll"}
                   </p>
                   <span className="text-xs font-mono text-[#3B3D4D] bg-white px-3 py-1 rounded-lg border border-[#0B0B14]">
                     Supports PNG, JPG, WEBP (Up to 15MB)
@@ -303,7 +360,7 @@ export function BackgroundRemover() {
               </div>
             )}
 
-            {/* Live Progress Feedback */}
+            {/* Live Progress Feedback with Loading Spinner */}
             {status === "processing" && (
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
@@ -311,7 +368,10 @@ export function BackgroundRemover() {
                 className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3"
               >
                 <div className="flex items-center justify-between text-xs font-mono font-bold">
-                  <span className="text-[#0B0B14]">AI SEGMENTATION PIPELINE</span>
+                  <span className="text-[#0B0B14] flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
+                    AI SEGMENTATION PIPELINE
+                  </span>
                   <span className="bg-white px-2 py-0.5 rounded border border-[#0B0B14] text-[#5B3DF5]">
                     POST /remove-bg
                   </span>
@@ -319,11 +379,12 @@ export function BackgroundRemover() {
                 <div className="w-full bg-slate-200 h-3 rounded-full border border-[#0B0B14] overflow-hidden">
                   <div className="h-full bg-[#C8F751] animate-pulse w-full" />
                 </div>
-                <p className="text-sm font-semibold text-[#0B0B14] text-center">
+                <p className="text-sm font-semibold text-[#0B0B14] text-center flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
                   {progressStage}
                 </p>
                 <div className="text-xs font-mono text-center text-[#3B3D4D]">
-                  Connected to {FASTAPI_BASE_URL}
+                  Connected to https://api.node2imgbg.de5.net
                 </div>
               </motion.div>
             )}
@@ -380,13 +441,24 @@ export function BackgroundRemover() {
                   <span>New Photo</span>
                 </button>
 
-                <button
-                  onClick={handleDownloadComposite}
-                  className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
-                >
-                  <DownloadCloud className="w-4 h-4 stroke-[2.5]" />
-                  <span>Download Clean PNG</span>
-                </button>
+                {activeBg.value === "transparent" ? (
+                  <a
+                    href={resultImageUrl!}
+                    download="xero-bg-removed.png"
+                    className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
+                  >
+                    <DownloadCloud className="w-4 h-4 stroke-[2.5]" />
+                    <span>Download Clean PNG</span>
+                  </a>
+                ) : (
+                  <button
+                    onClick={handleDownloadComposite}
+                    className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
+                  >
+                    <DownloadCloud className="w-4 h-4 stroke-[2.5]" />
+                    <span>Download Clean PNG</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -499,3 +571,4 @@ export function BackgroundRemover() {
     </div>
   );
 }
+

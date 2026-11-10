@@ -4,6 +4,20 @@
  */
 
 export const FASTAPI_BASE_URL = "https://api.xero-backnode1.de5.net";
+export const NODE2IMGBG_BASE_URL = "https://api.node2imgbg.de5.net";
+
+export function validateImageFile(file: File, maxSizeMB: number): void {
+  const allowedExtensions = [".png", ".jpg", ".jpeg", ".webp"];
+  const fileNameLower = file.name.toLowerCase();
+  const hasValidExt = allowedExtensions.some((ext) => fileNameLower.endsWith(ext));
+  if (!hasValidExt) {
+    throw new Error("Invalid file format. Allowed formats: .png, .jpg, .jpeg, .webp only.");
+  }
+  const maxSizeBytes = maxSizeMB * 1024 * 1024;
+  if (file.size > maxSizeBytes) {
+    throw new Error(`File size exceeds maximum allowed limit of ${maxSizeMB}MB.`);
+  }
+}
 
 export interface MediaMetadata {
   title?: string;
@@ -131,7 +145,6 @@ export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
 }
 
 export async function probeJobReady(jobId: string): Promise<{ ready: boolean; status: number; percent?: number; speed?: string; filename?: string }> {
-  // First attempt fast lightweight status check via /status/:jobId
   try {
     const jobStatus = await getJobStatus(jobId);
     if (jobStatus.status === "ready" || jobStatus.percent >= 100) {
@@ -139,7 +152,7 @@ export async function probeJobReady(jobId: string): Promise<{ ready: boolean; st
     }
     return { ready: false, status: 408, percent: jobStatus.percent, speed: jobStatus.speed };
   } catch {
-    // Fallback to checking download response header
+    // Fallback
   }
 
   try {
@@ -188,7 +201,6 @@ export function triggerBrowserDownload(blob: Blob, fileName: string = "video.mp4
 function extractFilename(dispositionHeader: string | null, fallback: string): string {
   if (!dispositionHeader) return fallback;
   
-  // Try filename*=utf-8''... (RFC 5987)
   const utf8Match = dispositionHeader.match(/filename\*=utf-8''([^;]+)/i);
   if (utf8Match && utf8Match[1]) {
     try {
@@ -198,7 +210,6 @@ function extractFilename(dispositionHeader: string | null, fallback: string): st
     }
   }
 
-  // Try filename="xyz" or filename=xyz
   const match = dispositionHeader.match(/filename=["']?([^"';]+)["']?/i);
   if (match && match[1]) {
     return match[1].trim();
@@ -246,9 +257,6 @@ export class DownloadApiError extends Error {
   }
 }
 
-/**
- * Extracts YouTube 11-character video ID from a URL or yt-dlp error text
- */
 export function extractYouTubeId(urlOrText: string): string | null {
   if (!urlOrText) return null;
   const ytdlpMatch = urlOrText.match(/\[youtube\]\s+([a-zA-Z0-9_-]{11}):/);
@@ -266,9 +274,6 @@ export function extractYouTubeId(urlOrText: string): string | null {
   return null;
 }
 
-/**
- * Parses raw server errors, extracting nested JSON strings and identifying platform-specific barriers
- */
 export function parseDownloadError(raw: any, targetUrl?: string, statusCode?: number): DownloadApiError {
   let text = "";
   if (typeof raw === "string") {
@@ -277,14 +282,13 @@ export function parseDownloadError(raw: any, targetUrl?: string, statusCode?: nu
     text = raw.detail || raw.error || raw.message || JSON.stringify(raw);
   }
 
-  // Unpack nested JSON strings if present (e.g. {"detail":"..."})
   try {
     const parsed = JSON.parse(text);
     if (parsed && typeof parsed === "object") {
       text = parsed.detail || parsed.error || parsed.message || text;
     }
   } catch {
-    // not a JSON string
+    // not JSON
   }
 
   const is403or500 = statusCode === 403 || statusCode === 500 || /403|500/i.test(text);
@@ -301,8 +305,6 @@ export function parseDownloadError(raw: any, targetUrl?: string, statusCode?: nu
   let userMessage = text;
   let resolutionTip = "";
 
-  // User requirement:
-  // "If the backend returns a 403 or 500 error, display a user-friendly error message (like 'Video unavailable or blocked. Please try another link.')."
   if (is403or500 || isYouTubeBotCheck || isPrivateOrRemoved || isAgeRestricted) {
     userTitle = "Video Unavailable or Blocked";
     userMessage = "Video unavailable or blocked. Please try another link.";
@@ -318,7 +320,6 @@ export function parseDownloadError(raw: any, targetUrl?: string, statusCode?: nu
     userMessage = "The host server or media platform is temporarily throttling requests. Please wait a moment.";
     resolutionTip = "Please pause for a few seconds and try downloading again.";
   } else {
-    // Clean yt-dlp technical prefixes like "Download failed: ERROR: [youtube] "
     userMessage = text
       .replace(/^Download failed:\s*/i, "")
       .replace(/^ERROR:\s*\[[^\]]+\]\s*/i, "")
@@ -340,11 +341,8 @@ export function parseDownloadError(raw: any, targetUrl?: string, statusCode?: nu
   });
 }
 
-const DOWNLOAD_TIMEOUT_MS = 180000; // 180000 ms (3 minutes)
+const DOWNLOAD_TIMEOUT_MS = 180000; // 3 minutes
 
-/**
- * Creates an AbortSignal with a specified timeout (default 180,000 ms = 3 minutes)
- */
 function createTimeoutController(timeoutMs: number = DOWNLOAD_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -356,16 +354,6 @@ function createTimeoutController(timeoutMs: number = DOWNLOAD_TIMEOUT_MS) {
   };
 }
 
-/**
- * ENDPOINT 1: Multi Downloader
- * POST https://api.xero-backnode1.de5.net/download
- * Accepts FormData with:
- *   - url (string, required): The YouTube/social media URL
- *   - type (string, optional): "video" or "audio" (default: "video")
- *   - cookies (string, optional)
- * Returns: file download (MP4 for video, MP3 for audio)
- * Timeout: 180000 milliseconds (3 minutes)
- */
 export async function downloadMedia(
   url: string,
   type: "video" | "audio" = "video",
@@ -393,7 +381,6 @@ export async function downloadMedia(
   let lastErrorRaw: any = "";
   let lastStatusCode: number | undefined = undefined;
 
-  // 1. Primary Attempt: Direct POST to https://api.xero-backnode1.de5.net/download with 180000ms timeout
   const directTimeout = createTimeoutController(DOWNLOAD_TIMEOUT_MS);
   try {
     onProgress?.("Downloading... please wait");
@@ -414,12 +401,9 @@ export async function downloadMedia(
     }
   } catch (err: any) {
     directTimeout.cleanup();
-    // In browsers, network timeouts or cross-origin restrictions can raise "Failed to fetch" / CORS errors
     lastErrorRaw = err.message || "Failed to fetch";
   }
 
-  // 2. Seamless fallback: Proxy tunnel through local server route with 180000ms timeout
-  // This bypasses browser CORS / mixed-content blocks when calling cross-origin directly
   if (!response) {
     const proxyTimeout = createTimeoutController(DOWNLOAD_TIMEOUT_MS);
     try {
@@ -452,16 +436,13 @@ export async function downloadMedia(
 
   onProgress?.("Downloading... please wait");
   
-  // Proper blob handling: Ensure response is treated as a 'blob'
   const blob = await response.blob();
   const contentType = response.headers.get("content-type") || (type === "audio" ? "audio/mpeg" : "video/mp4");
   
-  // Fallback filename as requested: "video.mp4" or "audio.mp3"
   const defaultFallback = type === "audio" ? "audio.mp3" : "video.mp4";
   const rawFileName = extractFilename(response.headers.get("content-disposition"), defaultFallback);
   const fileName = rawFileName && rawFileName.includes(".") ? rawFileName : defaultFallback;
 
-  // Helper to safely decode header strings
   const decodeHeader = (val: string | null): string | undefined => {
     if (!val) return undefined;
     const trimmed = val.trim();
@@ -478,7 +459,6 @@ export async function downloadMedia(
   const rawDuration = decodeHeader(response.headers.get("x-video-duration"));
   const rawUploader = decodeHeader(response.headers.get("x-video-uploader"));
 
-  // Fallback YouTube thumbnail if header is missing
   if (!rawThumbnail) {
     const ytId = extractYouTubeId(cleanUrl);
     if (ytId) {
@@ -506,10 +486,10 @@ export async function downloadMedia(
 
 /**
  * ENDPOINT 2: Background Remover
- * POST https://api.xero-backnode1.de5.net/remove-bg
- * Accepts FormData with:
- *   - file (File, required)
- * Returns: PNG image with background removed
+ * POST https://api.node2imgbg.de5.net/remove-bg
+ * Accepts FormData with key: file (Max 15MB)
+ * Allowed file types: .png, .jpg, .jpeg, .webp only
+ * Returns: RAW IMAGE FILE (Blob)
  */
 export async function removeBackground(
   file: File,
@@ -519,7 +499,10 @@ export async function removeBackground(
     throw new Error("Please select an image file to process.");
   }
 
-  onProgress?.("Uploading image to FastAPI server...");
+  // Validate allowed extensions and 15MB size limit
+  validateImageFile(file, 15);
+
+  onProgress?.("Uploading image to server...");
 
   const formData = new FormData();
   formData.append("file", file);
@@ -527,10 +510,10 @@ export async function removeBackground(
   let response: Response | null = null;
   let lastError = "";
 
-  // 1. Direct call to live FastAPI backend
+  // 1. Direct call to https://api.node2imgbg.de5.net/remove-bg
   try {
-    onProgress?.("AI model segmenting background...");
-    const directRes = await fetch(`${FASTAPI_BASE_URL}/remove-bg`, {
+    onProgress?.("Removing background...");
+    const directRes = await fetch(`${NODE2IMGBG_BASE_URL}/remove-bg`, {
       method: "POST",
       body: formData,
     });
@@ -548,7 +531,7 @@ export async function removeBackground(
   // 2. Fallback via proxy route
   if (!response) {
     try {
-      onProgress?.("Routing through server proxy tunnel...");
+      onProgress?.("Routing through server proxy...");
       const proxyRes = await fetch("/api/remove-bg", {
         method: "POST",
         body: formData,
@@ -557,8 +540,8 @@ export async function removeBackground(
       if (proxyRes.ok) {
         response = proxyRes;
       } else {
-        const errJson = await proxyRes.json().catch(() => ({}));
-        lastError = errJson.detail || errJson.error || lastError || `HTTP ${proxyRes.status}`;
+        const errText = await proxyRes.text().catch(() => "");
+        lastError = errText || `HTTP ${proxyRes.status}`;
       }
     } catch (err: any) {
       lastError = err.message || lastError;
@@ -566,14 +549,14 @@ export async function removeBackground(
   }
 
   if (!response || !response.ok) {
-    throw new Error(lastError || "Background removal failed. Please try a different image.");
+    throw new Error(lastError || "Background removal failed. Please check the image and try again.");
   }
 
-  onProgress?.("Rendering transparent PNG output...");
+  onProgress?.("Processing transparent PNG output...");
+  // CRITICAL: Backend returns RAW IMAGE FILES (Blobs), NOT JSON. Must use response.blob() & URL.createObjectURL(blob).
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
-  const baseName = file.name.substring(0, file.name.lastIndexOf(".")) || "image";
-  const fileName = `${baseName}-xero-nobg.png`;
+  const fileName = "xero-bg-removed.png";
 
   return {
     blob,
@@ -583,36 +566,40 @@ export async function removeBackground(
   };
 }
 
+export type AllowedTargetResolution = "1080p" | "1440p" | "2K";
+
 /**
  * ENDPOINT 3: Resolution Upscaler
- * POST https://api.xero-backnode1.de5.net/upscale
- * Accepts FormData with:
- *   - file (File, required)
- *   - target_width (integer, optional, default: 1920)
- * Returns: Upscaled JPEG image
+ * POST https://api.node2imgbg.de5.net/upscale
+ * Accepts FormData with keys: file (Max 20MB) and target_resolution ("1080p", "1440p", "2K")
+ * Allowed file types: .png, .jpg, .jpeg, .webp only
+ * Returns: RAW IMAGE FILE (Blob)
  */
 export async function upscaleImage(
   file: File,
-  targetWidth: number = 1920,
+  targetResolution: AllowedTargetResolution = "1080p",
   onProgress?: (message: string) => void
 ): Promise<ImageProcessResponse> {
   if (!file) {
     throw new Error("Please select an image file to upscale.");
   }
 
-  onProgress?.(`Uploading image (Target Width: ${targetWidth}px)...`);
+  // Validate allowed extensions and 20MB size limit
+  validateImageFile(file, 20);
+
+  onProgress?.(`Uploading image (${targetResolution})...`);
 
   const formData = new FormData();
   formData.append("file", file);
-  formData.append("target_width", targetWidth.toString());
+  formData.append("target_resolution", targetResolution);
 
   let response: Response | null = null;
   let lastError = "";
 
-  // 1. Direct call to live FastAPI backend
+  // 1. Direct call to https://api.node2imgbg.de5.net/upscale
   try {
-    onProgress?.(`Super-Resolution neural upscale to ${targetWidth}px...`);
-    const directRes = await fetch(`${FASTAPI_BASE_URL}/upscale`, {
+    onProgress?.(`Upscaling image to ${targetResolution}...`);
+    const directRes = await fetch(`${NODE2IMGBG_BASE_URL}/upscale`, {
       method: "POST",
       body: formData,
     });
@@ -630,7 +617,7 @@ export async function upscaleImage(
   // 2. Fallback via proxy route
   if (!response) {
     try {
-      onProgress?.("Routing through server proxy tunnel...");
+      onProgress?.("Routing through server proxy...");
       const proxyRes = await fetch("/api/upscale", {
         method: "POST",
         body: formData,
@@ -639,8 +626,8 @@ export async function upscaleImage(
       if (proxyRes.ok) {
         response = proxyRes;
       } else {
-        const errJson = await proxyRes.json().catch(() => ({}));
-        lastError = errJson.detail || errJson.error || lastError || `HTTP ${proxyRes.status}`;
+        const errText = await proxyRes.text().catch(() => "");
+        lastError = errText || `HTTP ${proxyRes.status}`;
       }
     } catch (err: any) {
       lastError = err.message || lastError;
@@ -648,14 +635,14 @@ export async function upscaleImage(
   }
 
   if (!response || !response.ok) {
-    throw new Error(lastError || "Upscaling failed. Please verify the image file format.");
+    throw new Error(lastError || "Upscaling failed. Please check the image and try again.");
   }
 
-  onProgress?.("Finalizing upscaled image output...");
+  onProgress?.("Processing upscaled image output...");
+  // CRITICAL: Backend returns RAW IMAGE FILES (Blobs), NOT JSON. Must use response.blob() & URL.createObjectURL(blob).
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
-  const baseName = file.name.substring(0, file.name.lastIndexOf(".")) || "image";
-  const fileName = `${baseName}-xero-upscaled-${targetWidth}w.jpg`;
+  const fileName = `xero-upscaled-${targetResolution}.jpg`;
 
   return {
     blob,

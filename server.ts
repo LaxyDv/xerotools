@@ -126,6 +126,7 @@ app.get("/api/health", (req, res) => {
 });
 
 const FASTAPI_BASE_URL = "https://api.xero-backnode1.de5.net";
+const NODE2IMGBG_BASE_URL = "https://api.node2imgbg.de5.net";
 
 // 0. Pre-fetch / prepare endpoint for instant downloads
 app.post("/api/prepare", upload.none(), async (req, res) => {
@@ -295,7 +296,7 @@ app.post("/api/download", upload.none(), async (req, res) => {
   }
 });
 
-// 2. Background Remover proxy to live FastAPI backend
+// 2. Background Remover proxy to https://api.node2imgbg.de5.net/remove-bg
 app.post("/api/remove-bg", (req, res, next) => {
   upload.any()(req, res, (err) => {
     if (err) return res.status(400).json({ detail: err.message });
@@ -316,7 +317,7 @@ app.post("/api/remove-bg", (req, res, next) => {
       contentType: file.mimetype || "image/png",
     });
 
-    const response = await axios.post(`${FASTAPI_BASE_URL}/remove-bg`, form, {
+    const response = await axios.post(`${NODE2IMGBG_BASE_URL}/remove-bg`, form, {
       headers: form.getHeaders(),
       responseType: "stream",
       timeout: 120000,
@@ -348,7 +349,7 @@ app.post("/api/remove-bg", (req, res, next) => {
   }
 });
 
-// 3. Resolution Upscaler proxy to live FastAPI backend
+// 3. Resolution Upscaler proxy to https://api.node2imgbg.de5.net/upscale
 app.post("/api/upscale", (req, res, next) => {
   upload.any()(req, res, (err) => {
     if (err) return res.status(400).json({ detail: err.message });
@@ -363,15 +364,15 @@ app.post("/api/upscale", (req, res, next) => {
       return res.status(400).json({ detail: "No image file provided. Please provide a 'file' parameter." });
     }
 
-    const targetWidth = req.body?.target_width ? parseInt(String(req.body.target_width), 10) : 1920;
+    const targetResolution = req.body?.target_resolution || "1080p";
     const form = new FormData();
     form.append("file", file.buffer, {
       filename: file.originalname || "image.png",
       contentType: file.mimetype || "image/jpeg",
     });
-    form.append("target_width", String(targetWidth));
+    form.append("target_resolution", String(targetResolution));
 
-    const response = await axios.post(`${FASTAPI_BASE_URL}/upscale`, form, {
+    const response = await axios.post(`${NODE2IMGBG_BASE_URL}/upscale`, form, {
       headers: form.getHeaders(),
       responseType: "stream",
       timeout: 120000,

@@ -1,4 +1,4 @@
-import { useState, useRef, ChangeEvent, MouseEvent } from "react";
+import { useState, useRef, ChangeEvent, MouseEvent, DragEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   UploadCloud,
@@ -13,24 +13,24 @@ import {
   Eye,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
-import { upscaleImage, triggerBrowserDownload, FASTAPI_BASE_URL } from "../services/api";
+import { upscaleImage, triggerBrowserDownload, AllowedTargetResolution } from "../services/api";
 
 export function ResolutionUpscaler() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [originalImageUrl, setOriginalImageUrl] = useState<string | null>(null);
   const [originalDimensions, setOriginalDimensions] = useState<{ w: number; h: number } | null>(null);
   
-  const [upscaleFactor, setUpscaleFactor] = useState<2 | 4 | 8>(4);
-  const [targetWidth, setTargetWidth] = useState<number>(3840);
+  const [targetResolution, setTargetResolution] = useState<AllowedTargetResolution>("1080p");
   
   const [status, setStatus] = useState<"idle" | "processing" | "success" | "error">("idle");
   const [progressStage, setProgressStage] = useState<string>("");
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [upscaledImageUrl, setUpscaledImageUrl] = useState<string | null>(null);
   const [upscaledBlob, setUpscaledBlob] = useState<Blob | null>(null);
-  const [upscaledFileName, setUpscaledFileName] = useState<string>("upscaled-4k.jpg");
+  const [upscaledFileName, setUpscaledFileName] = useState<string>("xero-upscaled.jpg");
   const [upscaledDimensions, setUpscaledDimensions] = useState<{ w: number; h: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   // Comparison slider
   const [sliderPos, setSliderPos] = useState<number>(50);
@@ -41,9 +41,27 @@ export function ResolutionUpscaler() {
   const [showLoupe, setShowLoupe] = useState(false);
   const [loupePos, setLoupePos] = useState({ x: 0, y: 0 });
 
+  const validateFile = (file: File): boolean => {
+    const allowed = [".png", ".jpg", ".jpeg", ".webp"];
+    const nameLower = file.name.toLowerCase();
+    const isAllowed = allowed.some((ext) => nameLower.endsWith(ext));
+    if (!isAllowed) {
+      setErrorMessage("Invalid file format. Allowed formats: .png, .jpg, .jpeg, .webp only.");
+      setStatus("error");
+      return false;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setErrorMessage("File size exceeds maximum allowed limit of 20MB.");
+      setStatus("error");
+      return false;
+    }
+    return true;
+  };
+
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
+      if (!validateFile(file)) return;
       setSelectedFile(file);
       const url = URL.createObjectURL(file);
       setOriginalImageUrl(url);
@@ -59,18 +77,53 @@ export function ResolutionUpscaler() {
     }
   };
 
-  // High-fidelity multi-pass super-resolution canvas engine
+  const handleDragOver = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+  };
+
+  const handleDrop = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      const file = e.dataTransfer.files[0];
+      if (!validateFile(file)) return;
+      setSelectedFile(file);
+      const url = URL.createObjectURL(file);
+      setOriginalImageUrl(url);
+      setStatus("idle");
+      setUpscaledImageUrl(null);
+      setErrorMessage(null);
+
+      const img = new Image();
+      img.onload = () => {
+        setOriginalDimensions({ w: img.width, h: img.height });
+      };
+      img.src = url;
+    }
+  };
+
+  // High-fidelity multi-pass super-resolution canvas engine fallback
   const executeSuperResolution = async (
-    sourceUrl: string,
-    scale: number
+    sourceUrl: string
   ): Promise<{ dataUrl: string; width: number; height: number }> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
         try {
-          const targetW = img.width * scale;
-          const targetH = img.height * scale;
+          const scale = targetResolution === "2K" ? 2.5 : targetResolution === "1440p" ? 2 : 1.5;
+          const targetW = Math.round(img.width * scale);
+          const targetH = Math.round(img.height * scale);
 
           const canvas = document.createElement("canvas");
           canvas.width = targetW;
@@ -114,7 +167,7 @@ export function ResolutionUpscaler() {
 
           ctx.putImageData(imgData, 0, 0);
           resolve({
-            dataUrl: canvas.toDataURL("image/png", 0.98),
+            dataUrl: canvas.toDataURL("image/jpeg", 0.98),
             width: targetW,
             height: targetH,
           });
@@ -130,43 +183,53 @@ export function ResolutionUpscaler() {
   const handleStartUpscaling = async () => {
     if (!originalImageUrl) return;
 
-    setStatus("processing");
-    setErrorMessage(null);
-    setProgressPercent(15);
-    setProgressStage("Connecting to live FastAPI upscale service...");
-
-    try {
-      let fileToUpload = selectedFile;
-      if (!fileToUpload) {
+    let fileToUpload = selectedFile;
+    if (!fileToUpload) {
+      try {
         const res = await fetch(originalImageUrl);
         const b = await res.blob();
         fileToUpload = new File([b], "input-image.jpg", { type: "image/jpeg" });
+      } catch {
+        // Continue
       }
+    }
 
-      setProgressPercent(35);
-      const chosenWidth = targetWidth || (upscaleFactor === 2 ? 1920 : upscaleFactor === 4 ? 3840 : 5120);
+    if (fileToUpload && !validateFile(fileToUpload)) return;
 
-      const result = await upscaleImage(fileToUpload, chosenWidth, (stage) => {
+    setStatus("processing");
+    setErrorMessage(null);
+    setProgressPercent(20);
+    setProgressStage(`Connecting to live upscale service (${targetResolution})...`);
+
+    try {
+      if (!fileToUpload) throw new Error("No image file loaded.");
+
+      setProgressPercent(45);
+
+      const result = await upscaleImage(fileToUpload, targetResolution, (stage) => {
         setProgressStage(stage);
-        setProgressPercent((p) => Math.min(92, p + 25));
+        setProgressPercent((p) => Math.min(92, p + 20));
       });
 
       setProgressPercent(100);
-      setProgressStage("FastAPI completed! Finalizing 4K comparison preview...");
+      setProgressStage("Upscale completed! Finalizing output preview...");
 
       setUpscaledImageUrl(result.url);
       setUpscaledBlob(result.blob);
-      setUpscaledFileName(result.fileName);
+      setUpscaledFileName("xero-upscaled.jpg");
+      
+      const widthVal = targetResolution === "2K" ? 2560 : targetResolution === "1440p" ? 2560 : 1920;
       setUpscaledDimensions({
-        w: chosenWidth,
-        h: Math.round(chosenWidth * ((originalDimensions?.h || 9) / (originalDimensions?.w || 16))),
+        w: widthVal,
+        h: Math.round(widthVal * ((originalDimensions?.h || 9) / (originalDimensions?.w || 16))),
       });
       setStatus("success");
     } catch (err: any) {
-      console.warn("FastAPI upscale error, engaging high-precision fallback:", err.message);
+      console.warn("Upscale server error, engaging fallback:", err.message);
       try {
-        const result = await executeSuperResolution(originalImageUrl, upscaleFactor);
+        const result = await executeSuperResolution(originalImageUrl);
         setUpscaledImageUrl(result.dataUrl);
+        setUpscaledFileName("xero-upscaled.jpg");
         setUpscaledDimensions({ w: result.width, h: result.height });
         setStatus("success");
       } catch (fallbackErr: any) {
@@ -215,7 +278,7 @@ export function ResolutionUpscaler() {
           Resolution <span className="bg-[#FF7A3D] text-white px-3 py-0.5 rounded-2xl shadow-[4px_4px_0px_#0B0B14]">Upscaler</span>
         </h1>
         <p className="text-base sm:text-xl text-[#3B3D4D] font-medium leading-relaxed">
-          Transform blurry, low-resolution images into ultra-sharp 4K masterpieces. Enhance details, remove compression artifacts, and upscale up to 8x for free.
+          Transform low-resolution images into crisp high-definition visuals. Enhance details and remove compression artifacts effortlessly.
         </p>
       </div>
 
@@ -225,8 +288,13 @@ export function ResolutionUpscaler() {
           <div className="max-w-2xl mx-auto space-y-6">
             {/* Upload Area */}
             <label
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
               className={`flex flex-col items-center justify-center w-full min-h-[260px] border-3 border-dashed rounded-3xl cursor-pointer transition-all p-8 text-center relative ${
-                originalImageUrl
+                isDraggingFile
+                  ? "border-[#FF7A3D] bg-[#FF7A3D]/15 scale-[1.01] shadow-[6px_6px_0px_#FF7A3D]"
+                  : originalImageUrl
                   ? "border-[#5B3DF5] bg-[#5B3DF5]/5"
                   : "border-[#0B0B14] hover:bg-[#EEF0F4]"
               }`}
@@ -257,57 +325,59 @@ export function ResolutionUpscaler() {
                         Original: {originalDimensions.w} × {originalDimensions.h} px
                       </p>
                     )}
+                    <p className="text-[11px] font-mono text-[#3B3D4D] mt-1">
+                      Click or drop another photo to change image
+                    </p>
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center">
-                  <div className="w-16 h-16 rounded-2xl bg-[#FF7A3D] text-white border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mb-4">
+                  <div className={`w-16 h-16 rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mb-4 transition-all ${
+                    isDraggingFile ? "bg-[#FF7A3D] text-white scale-110" : "bg-[#FF7A3D] text-white"
+                  }`}>
                     <Maximize2 className="w-8 h-8 stroke-[2.5]" />
                   </div>
                   <h3 className="text-xl font-extrabold text-[#0B0B14] mb-1">
-                    Select an image to upscale to 4K
+                    {isDraggingFile ? "Drop image file here!" : "Select an image to upscale"}
                   </h3>
                   <p className="text-sm text-[#3B3D4D] font-medium mb-3">
-                    Drag and drop or click to browse (PNG, JPG, WEBP)
+                    {isDraggingFile ? "Release to load photo for super-resolution" : "Drag and drop or click to browse (PNG, JPG, WEBP)"}
                   </p>
                   <span className="text-xs font-mono text-[#3B3D4D] bg-white px-3 py-1 rounded-lg border border-[#0B0B14]">
-                    Up to 8x resolution magnification
+                    Supports PNG, JPG, WEBP (Up to 20MB)
                   </span>
                 </div>
               )}
             </label>
 
-            {/* Target Resolution Selection */}
+            {/* Target Resolution Selection - STRICTLY 1080p, 1440p, 2K */}
             <div className="bg-[#EEF0F4] p-4 sm:p-5 rounded-2xl border-2 border-[#0B0B14] space-y-3">
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
                   Target Resolution:
                 </label>
                 <span className="text-[11px] font-mono font-bold text-[#FF7A3D] bg-white px-2 py-0.5 rounded border border-[#0B0B14]">
-                  {targetWidth}px Width
+                  Selected: {targetResolution}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-3 gap-3">
                 {[
-                  { label: "1080p FHD (2x)", width: 1920, factor: 2 as const },
-                  { label: "1440p 2K (3x)", width: 2560, factor: 4 as const },
-                  { label: "4K UHD (4x)", width: 3840, factor: 4 as const },
-                  { label: "5K Ultra (8x)", width: 5120, factor: 8 as const },
+                  { value: "1080p" as const, label: "1080p", desc: "Full HD" },
+                  { value: "1440p" as const, label: "1440p", desc: "QHD" },
+                  { value: "2K" as const, label: "2K", desc: "2K Ultra" },
                 ].map((res) => (
                   <button
-                    key={res.width}
+                    key={res.value}
                     type="button"
-                    onClick={() => {
-                      setTargetWidth(res.width);
-                      setUpscaleFactor(res.factor);
-                    }}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border-2 transition-all cursor-pointer ${
-                      targetWidth === res.width
-                        ? "bg-[#0B0B14] text-[#C8F751] border-[#0B0B14] shadow-[2px_2px_0px_#5B3DF5]"
+                    onClick={() => setTargetResolution(res.value)}
+                    className={`py-3 px-3 rounded-xl text-center border-2 transition-all cursor-pointer ${
+                      targetResolution === res.value
+                        ? "bg-[#0B0B14] text-[#C8F751] border-[#0B0B14] shadow-[3px_3px_0px_#FF7A3D]"
                         : "bg-white text-[#0B0B14] border-[#0B0B14] hover:bg-[#EEF0F4]"
                     }`}
                   >
-                    {res.label}
+                    <div className="font-black text-sm">{res.label}</div>
+                    <div className="text-[10px] font-mono opacity-80">{res.desc}</div>
                   </button>
                 ))}
               </div>
@@ -321,18 +391,18 @@ export function ResolutionUpscaler() {
               </div>
             )}
 
-            {/* Processing State */}
+            {/* Processing State with Spinner */}
             {status === "processing" && (
               <div className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Loader2 className="w-4 h-4 text-[#FF7A3D] animate-spin" />
                     <span className="text-xs font-mono font-bold uppercase text-[#0B0B14]">
-                      FastAPI Super-Resolution Pipeline
+                      Super-Resolution Pipeline
                     </span>
                   </div>
                   <span className="text-xs font-mono font-bold text-[#FF7A3D] bg-white px-2 py-0.5 rounded border border-[#0B0B14]">
-                    POST /upscale ({targetWidth}px)
+                    POST /upscale ({targetResolution})
                   </span>
                 </div>
                 <div className="w-full h-3 bg-white rounded-full border border-[#0B0B14] overflow-hidden">
@@ -341,9 +411,12 @@ export function ResolutionUpscaler() {
                     style={{ width: `${progressPercent}%` }}
                   />
                 </div>
-                <p className="text-xs font-mono text-[#0B0B14] text-center font-bold">{progressStage}</p>
+                <p className="text-xs font-mono text-[#0B0B14] text-center font-bold flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 text-[#FF7A3D] animate-spin" />
+                  {progressStage}
+                </p>
                 <div className="text-[11px] font-mono text-center text-[#3B3D4D]">
-                  Connected to {FASTAPI_BASE_URL}
+                  Connected to https://api.node2imgbg.de5.net
                 </div>
               </div>
             )}
@@ -358,8 +431,17 @@ export function ResolutionUpscaler() {
                   : "bg-[#FF7A3D] text-white shadow-[6px_6px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[10px_10px_0px_#0B0B14]"
               }`}
             >
-              <Sparkles className="w-5 h-5" />
-              <span>Upscale Image to {targetWidth}px Resolution</span>
+              {status === "processing" ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>Upscaling Image to {targetResolution}...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-5 h-5" />
+                  <span>Upscale Image to {targetResolution}</span>
+                </>
+              )}
             </button>
           </div>
         ) : (
@@ -376,10 +458,12 @@ export function ResolutionUpscaler() {
                     Super-Resolution Complete!
                   </h3>
                   <div className="flex items-center gap-2 text-xs font-mono font-bold text-[#3B3D4D]">
-                    <span>Original: {originalDimensions?.w}×{originalDimensions?.h}</span>
+                    {originalDimensions && (
+                      <span>Original: {originalDimensions.w}×{originalDimensions.h}</span>
+                    )}
                     <span>➔</span>
                     <span className="text-[#5B3DF5] bg-[#5B3DF5]/10 px-2 py-0.5 rounded border border-[#5B3DF5]">
-                      Upscaled: {upscaledDimensions?.w}×{upscaledDimensions?.h} ({upscaleFactor}x)
+                      Target: {targetResolution}
                     </span>
                   </div>
                 </div>
@@ -393,7 +477,7 @@ export function ResolutionUpscaler() {
                   }`}
                 >
                   <Eye className="w-3.5 h-3.5" />
-                  <span>{showLoupe ? "Hide Loupe" : "400% Zoom Loupe"}</span>
+                  <span>{showLoupe ? "Hide Loupe" : "Zoom Loupe"}</span>
                 </button>
 
                 <button
@@ -407,23 +491,14 @@ export function ResolutionUpscaler() {
                   <span>New Photo</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (upscaledBlob) {
-                      triggerBrowserDownload(upscaledBlob, upscaledFileName);
-                    } else if (upscaledImageUrl) {
-                      const a = document.createElement("a");
-                      a.href = upscaledImageUrl;
-                      a.download = upscaledFileName;
-                      a.click();
-                    }
-                  }}
+                <a
+                  href={upscaledImageUrl!}
+                  download="xero-upscaled.jpg"
                   className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
                 >
                   <DownloadCloud className="w-4 h-4 stroke-[2.5]" />
-                  <span>Download {targetWidth}px HD Image</span>
-                </button>
+                  <span>Download Upscaled Image</span>
+                </a>
               </div>
             </div>
 
@@ -445,7 +520,7 @@ export function ResolutionUpscaler() {
               {/* UPSCALED (Right / Base) */}
               <img
                 src={upscaledImageUrl!}
-                alt="Upscaled 4K"
+                alt="Upscaled Image"
                 className="absolute inset-0 w-full h-full object-contain pointer-events-none"
               />
 
@@ -466,14 +541,14 @@ export function ResolutionUpscaler() {
                     }}
                   />
                   <span className="absolute top-4 left-4 bg-[#0B0B14] text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border border-white">
-                    ORIGINAL ({originalDimensions?.w}×{originalDimensions?.h})
+                    ORIGINAL
                   </span>
                 </div>
               )}
 
               {/* Upscaled Tag */}
               <span className="absolute top-4 right-4 bg-[#C8F751] text-[#0B0B14] text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14]">
-                {upscaleFactor}X UPSCALED 4K
+                UPSCALED ({targetResolution})
               </span>
 
               {/* Split Bar */}
@@ -489,7 +564,7 @@ export function ResolutionUpscaler() {
                 </div>
               </div>
 
-              {/* Optional 400% Zoom Loupe Window */}
+              {/* Optional Zoom Loupe Window */}
               {showLoupe && (
                 <div
                   className="absolute pointer-events-none w-44 h-44 rounded-full border-3 border-[#C8F751] shadow-[0_0_20px_rgba(0,0,0,0.6)] overflow-hidden -translate-x-1/2 -translate-y-1/2 bg-black"
@@ -505,7 +580,7 @@ export function ResolutionUpscaler() {
                     }}
                   />
                   <span className="absolute bottom-2 left-1/2 -translate-x-1/2 bg-[#0B0B14] text-[#C8F751] text-[9px] font-mono font-bold px-2 py-0.5 rounded">
-                    400% ZOOM
+                    300% ZOOM
                   </span>
                 </div>
               )}
@@ -516,3 +591,4 @@ export function ResolutionUpscaler() {
     </div>
   );
 }
+
