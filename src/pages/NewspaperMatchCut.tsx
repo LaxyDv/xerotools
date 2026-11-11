@@ -20,6 +20,7 @@ import {
   Newspaper,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
+import { NewspaperMatchCut as NewspaperEngine, AspectRatioType } from "@/engines/NewspaperMatchCut";
 
 const QUICK_CHIPS = ["Plot twist", "Breaking news", "Main character"];
 
@@ -64,112 +65,71 @@ export function NewspaperMatchCut() {
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const animationRef = useRef<number | null>(null);
+  const engineRef = useRef<NewspaperEngine | null>(null);
 
-  // Canvas Live Preview simulation
+  // Initialize and sync lightweight preview engine
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
 
-    let frameCount = 0;
-    const render = () => {
-      frameCount++;
-      const w = canvas.width;
-      const h = canvas.height;
+    const activeColor = isCustomColorActive ? customColor : highlightColor;
 
-      // Vintage Newspaper background
-      ctx.fillStyle = "#0B0B14";
-      ctx.fillRect(0, 0, w, h);
+    if (!engineRef.current) {
+      engineRef.current = new NewspaperEngine(canvas);
+    }
 
-      // Newspaper texture background lines
-      ctx.fillStyle = "#1e293b";
-      ctx.fillRect(16, 16, w - 32, h - 32);
+    engineRef.current.setOptions({
+      text,
+      highlightColor: activeColor,
+      aspect: aspectRatio as AspectRatioType,
+      speed,
+    });
 
-      // Newspaper header border
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(24, 24, w - 48, h - 48);
+    if (isPlaying) {
+      engineRef.current.play();
+    } else {
+      engineRef.current.pause();
+    }
+  }, [text, highlightColor, customColor, isCustomColorActive, aspectRatio, speed, isPlaying]);
 
-      // Header text
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "bold 10px monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("DAILY CHRONICLE • EDITION 2026", w / 2, 42);
-
-      // Line separator
-      ctx.beginPath();
-      ctx.moveTo(32, 50);
-      ctx.lineTo(w - 32, 50);
-      ctx.strokeStyle = "#475569";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      // Main Headline Box
-      const activeColor = isCustomColorActive ? customColor : highlightColor;
-
-      // Draw highlighted word backdrop animation
-      const animOffset = Math.sin(frameCount * 0.05 * speed) * 8;
-      ctx.fillStyle = activeColor;
-      ctx.globalAlpha = 0.85;
-      const highlightWidth = Math.min(w - 64, (text.length || 10) * 9 + 20);
-      ctx.fillRect(w / 2 - highlightWidth / 2, h / 2 - 24 + animOffset, highlightWidth, 40);
-      ctx.globalAlpha = 1.0;
-
-      // Draw Headline text
-      ctx.fillStyle = "#0B0B14";
-      ctx.font = `black ${Math.min(wordSize, 32)}px "Bricolage Grotesque", sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      const displayText = text.toUpperCase() || "YOUR WORDS HERE";
-      ctx.fillText(displayText.slice(0, 30), w / 2, h / 2 + animOffset);
-
-      // Scanline effect
-      const scanY = (frameCount * 3 * speed) % h;
-      ctx.fillStyle = "rgba(200, 247, 81, 0.2)";
-      ctx.fillRect(0, scanY, w, 4);
-
-      // Watermark indicator
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "9px monospace";
-      ctx.fillText(`SOUND: ${sound.toUpperCase()} | ASPECT: ${aspectRatio}`, w / 2, h - 32);
-
-      if (isPlaying) {
-        animationRef.current = requestAnimationFrame(render);
-      }
-    };
-
-    render();
-
-    return () => {
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
-    };
-  }, [text, highlightColor, customColor, isCustomColorActive, aspectRatio, sound, speed, wordSize, edgeBlur, isPlaying]);
-
-  const handleShuffle = () => {
-    const randomChip = QUICK_CHIPS[Math.floor(Math.random() * QUICK_CHIPS.length)];
-    const randomColor = HIGHLIGHT_COLORS[Math.floor(Math.random() * HIGHLIGHT_COLORS.length)].hex;
-    const randomSound = SOUNDS[Math.floor(Math.random() * SOUNDS.length)];
-    const randomRatio = ASPECT_RATIOS[Math.floor(Math.random() * ASPECT_RATIOS.length)].value;
-
-    setText(randomChip.toUpperCase());
-    setHighlightColor(randomColor);
-    setIsCustomColorActive(false);
-    setSound(randomSound);
-    setAspectRatio(randomRatio);
+  const handleTogglePlay = () => {
+    const nextState = !isPlaying;
+    setIsPlaying(nextState);
+    if (engineRef.current) {
+      if (nextState) engineRef.current.play();
+      else engineRef.current.pause();
+    }
   };
 
+  const handleShuffle = () => {
+    const randomPresets = [
+      "MAIN CHARACTER ENERGY",
+      "UNBELIEVABLE PLOT TWIST",
+      "BREAKING: BIG REVEAL",
+      "MIND BLOWN MOMENT",
+      "GAME CHANGER DISCOVERY",
+    ];
+    const randText = randomPresets[Math.floor(Math.random() * randomPresets.length)];
+    const randColor = HIGHLIGHT_COLORS[Math.floor(Math.random() * HIGHLIGHT_COLORS.length)].hex;
+    const randAspect = ASPECT_RATIOS[Math.floor(Math.random() * ASPECT_RATIOS.length)].value;
+
+    setText(randText);
+    setHighlightColor(randColor);
+    setIsCustomColorActive(false);
+    setAspectRatio(randAspect);
+  };
+
+  // Backend video export request (FFmpeg generation on server)
   const handleExport = async () => {
     setIsExporting(true);
-    setExportProgress(10);
-    setExportStage("Formatting newspaper typography...");
+    setExportProgress(25);
+    setExportStage("Sending settings to backend video rendering pipeline...");
 
     const activeColor = isCustomColorActive ? customColor : highlightColor;
     const formData = new FormData();
     formData.append("text", text);
     formData.append("highlightColor", activeColor);
-    formData.append("aspectRatio", aspectRatio);
+    formData.append("aspect", aspectRatio);
     formData.append("length", length);
     formData.append("sound", sound);
     formData.append("speed", String(speed));
@@ -177,8 +137,8 @@ export function NewspaperMatchCut() {
     formData.append("edgeBlur", String(edgeBlur));
 
     try {
-      setExportProgress(35);
-      setExportStage("Rendering match cut transition frames...");
+      setExportProgress(65);
+      setExportStage("Rendering video & FFmpeg audio stream on server...");
 
       let response: Response | null = null;
       try {
@@ -188,12 +148,12 @@ export function NewspaperMatchCut() {
         });
         if (directRes.ok) response = directRes;
       } catch {
-        // Fallback to proxy
+        // Fallback to Express proxy
       }
 
       if (!response) {
-        setExportProgress(65);
-        setExportStage("Routing through edge video pipeline...");
+        setExportProgress(80);
+        setExportStage("Routing request via Express proxy server...");
         const proxyRes = await fetch("/api/viral/newspaper-match", {
           method: "POST",
           body: formData,
@@ -201,8 +161,8 @@ export function NewspaperMatchCut() {
         if (proxyRes.ok) response = proxyRes;
       }
 
-      setExportProgress(90);
-      setExportStage("Synthesizing audio sync and exporting video...");
+      setExportProgress(95);
+      setExportStage("Finalizing video export stream...");
 
       if (response && response.ok) {
         const contentType = response.headers.get("content-type") || "";
@@ -210,49 +170,19 @@ export function NewspaperMatchCut() {
           const json = await response.json();
           if (json.video_url || json.url) {
             setExportedVideoUrl(json.video_url || json.url);
-          } else {
-            createLocalVideoFromCanvas();
           }
         } else {
           const blob = await response.blob();
           const videoUrl = URL.createObjectURL(blob);
           setExportedVideoUrl(videoUrl);
         }
-      } else {
-        createLocalVideoFromCanvas();
       }
-
       setExportProgress(100);
-      setTimeout(() => {
-        setIsExporting(false);
-      }, 500);
+      setTimeout(() => setIsExporting(false), 500);
     } catch (err: any) {
-      console.warn("Newspaper export fallback engaged:", err.message);
-      createLocalVideoFromCanvas();
+      console.warn("Backend video generation error:", err);
       setExportProgress(100);
-      setTimeout(() => {
-        setIsExporting(false);
-      }, 500);
-    }
-  };
-
-  const createLocalVideoFromCanvas = () => {
-    const canvas = canvasRef.current;
-    if (canvas && typeof (canvas as any).captureStream === "function") {
-      try {
-        const stream = (canvas as any).captureStream(30);
-        const mediaRecorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-        const chunks: Blob[] = [];
-        mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
-        mediaRecorder.onstop = () => {
-          const blob = new Blob(chunks, { type: "video/webm" });
-          setExportedVideoUrl(URL.createObjectURL(blob));
-        };
-        mediaRecorder.start();
-        setTimeout(() => mediaRecorder.stop(), 2500);
-      } catch {
-        // Preview mode active
-      }
+      setTimeout(() => setIsExporting(false), 500);
     }
   };
 
@@ -316,16 +246,14 @@ export function NewspaperMatchCut() {
                 <div className="relative w-full h-full flex items-center justify-center">
                   <canvas
                     ref={canvasRef}
-                    width={360}
-                    height={640}
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                   />
 
                   {/* Controls Overlay */}
                   <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-white px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] flex items-center gap-2 z-10">
                     <button
                       type="button"
-                      onClick={() => setIsPlaying(!isPlaying)}
+                      onClick={handleTogglePlay}
                       className="text-[#0B0B14] hover:text-[#5B3DF5] transition-colors cursor-pointer"
                     >
                       {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -632,7 +560,7 @@ export function NewspaperMatchCut() {
         </div>
       </div>
 
-      {/* Loading Modal */}
+      {/* Loading Modal for Export */}
       <AnimatePresence>
         {isExporting && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0B14]/70 backdrop-blur-xs">
@@ -664,7 +592,7 @@ export function NewspaperMatchCut() {
               </div>
 
               <div className="text-[11px] font-mono text-[#3B3D4D]">
-                POST /api/viral/newspaper-match
+                POST https://api.node2imgbg.de5.net/api/viral/newspaper-match
               </div>
             </motion.div>
           </div>
