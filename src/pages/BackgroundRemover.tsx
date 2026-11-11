@@ -13,7 +13,6 @@ import {
   Palette,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
-import { removeBackground, triggerBrowserDownload, FASTAPI_BASE_URL } from "../services/api";
 
 const BG_COLORS = [
   { name: "Transparent", value: "transparent", type: "pattern" },
@@ -103,108 +102,44 @@ export function BackgroundRemover() {
     }
   };
 
-  // Client-side fallback smart segmentation algorithm
-  const clientSideSmartSegmentation = async (imageSource: string | File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        try {
-          const canvas = document.createElement("canvas");
-          const ctx = canvas.getContext("2d");
-          if (!ctx) return reject(new Error("Canvas not supported"));
+  // DIRECT API CALL - NO BROKEN FALLBACKS
+  const processImage = async () => {
+    if (!selectedFile) return;
 
-          canvas.width = img.width;
-          canvas.height = img.height;
-          ctx.drawImage(img, 0, 0);
-
-          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const data = imgData.data;
-
-          // Sample background color from corners
-          const cornerPixels = [
-            [0, 0],
-            [canvas.width - 1, 0],
-            [0, canvas.height - 1],
-            [canvas.width - 1, canvas.height - 1],
-            [Math.floor(canvas.width / 2), 0],
-          ];
-
-          let avgR = 0, avgG = 0, avgB = 0;
-          cornerPixels.forEach(([cx, cy]) => {
-            const idx = (cy * canvas.width + cx) * 4;
-            avgR += data[idx];
-            avgG += data[idx + 1];
-            avgB += data[idx + 2];
-          });
-          avgR /= cornerPixels.length;
-          avgG /= cornerPixels.length;
-          avgB /= cornerPixels.length;
-
-          // Color distance threshold
-          const threshold = 38;
-          const feather = 18;
-
-          for (let i = 0; i < data.length; i += 4) {
-            const r = data[i];
-            const g = data[i + 1];
-            const b = data[i + 2];
-
-            const dist = Math.sqrt(
-              Math.pow(r - avgR, 2) + Math.pow(g - avgG, 2) + Math.pow(b - avgB, 2)
-            );
-
-            if (dist < threshold) {
-              data[i + 3] = 0; // Fully transparent
-            } else if (dist < threshold + feather) {
-              const alphaRatio = (dist - threshold) / feather;
-              data[i + 3] = Math.round(data[i + 3] * alphaRatio);
-            }
-          }
-
-          ctx.putImageData(imgData, 0, 0);
-          resolve(canvas.toDataURL("image/png"));
-        } catch (err) {
-          reject(err);
-        }
-      };
-      img.onerror = () => reject(new Error("Image failed to load in canvas"));
-
-      if (typeof imageSource === "string") {
-        img.src = imageSource;
-      } else {
-        img.src = URL.createObjectURL(imageSource);
-      }
-    });
-  };
-
-  const processImage = async (fileToProcess?: File) => {
-    const file = fileToProcess || selectedFile;
-    if (!file) return;
-
-    if (!validateFile(file)) return;
+    if (!validateFile(selectedFile)) return;
 
     setStatus("processing");
     setErrorMessage(null);
     setResultImageUrl(null);
     setProgressStage("Removing Background...");
 
+    const formData = new FormData();
+    formData.append("file", selectedFile);
+
     try {
-      const result = await removeBackground(file, (stage) => setProgressStage(stage));
-      setResultImageUrl(result.url);
-      setResultBlob(result.blob);
+      // Direct fetch to your Cloudflare-tunneled backend
+      const response = await fetch("https://api.node2imgbg.de5.net/remove-bg", {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(errText || "Server failed to process image.");
+      }
+
+      // Handle the blob correctly
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      
+      setResultImageUrl(url);
+      setResultBlob(blob);
       setResultFileName("xero-bg-removed.png");
       setStatus("success");
     } catch (err: any) {
-      console.warn("remove-bg failed, using high-precision fallback:", err.message);
-      try {
-        const clientResult = await clientSideSmartSegmentation(file);
-        setResultImageUrl(clientResult);
-        setStatus("success");
-      } catch (fallbackErr: any) {
-        setStatus("error");
-        setErrorMessage(err.message || "Unable to process this image. Please upload a clear photo with a distinct subject.");
-      }
+      console.error("BG Removal failed:", err);
+      setStatus("error");
+      setErrorMessage("Processing failed. The server might be busy. Please try again in a minute.");
     }
   };
 
@@ -218,10 +153,13 @@ export function BackgroundRemover() {
   };
 
   const handleDownloadComposite = () => {
-    if (!resultImageUrl) return;
+    if (!resultImageUrl || !resultBlob) return;
 
-    if (activeBg.value === "transparent" && resultBlob) {
-      triggerBrowserDownload(resultBlob, "xero-bg-removed.png");
+    if (activeBg.value === "transparent") {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(resultBlob);
+      a.download = resultFileName;
+      a.click();
       return;
     }
 
@@ -256,7 +194,10 @@ export function BackgroundRemover() {
 
       canvas.toBlob((blob) => {
         if (blob) {
-          triggerBrowserDownload(blob, "xero-bg-removed.png");
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "xero-bg-custom.png";
+          a.click();
         }
       }, "image/png");
     };
@@ -327,7 +268,7 @@ export function BackgroundRemover() {
                       
                       {/* Shine Effect Overlay - ON TOP of image */}
                       {status === "processing" && (
-                        <div className="absolute inset-0 shine-effect-overlay pointer-events-none" />
+                        <div className="absolute inset-0 shine-effect-overlay pointer-events-none z-10" />
                       )}
                     </div>
                   </div>
@@ -369,7 +310,22 @@ export function BackgroundRemover() {
               </div>
             )}
 
-
+            {/* Processing State */}
+            {status === "processing" && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3"
+              >
+                <p className="text-sm font-semibold text-[#0B0B14] text-center flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
+                  {progressStage}
+                </p>
+                <div className="w-full bg-slate-200 h-3 rounded-full border border-[#0B0B14] overflow-hidden">
+                  <div className="h-full bg-[#C8F751] animate-pulse w-full" />
+                </div>
+              </motion.div>
+            )}
 
             {/* Action Button */}
             <button
@@ -426,7 +382,7 @@ export function BackgroundRemover() {
                 {activeBg.value === "transparent" ? (
                   <a
                     href={resultImageUrl!}
-                    download="xero-bg-removed.png"
+                    download={resultFileName}
                     className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
                   >
                     <DownloadCloud className="w-4 h-4 stroke-[2.5]" />

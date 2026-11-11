@@ -26,7 +26,7 @@ export function FloatingCards() {
       onMouseLeave={handleMouseLeave}
       className="relative w-full max-w-[500px] h-[380px] sm:h-[460px] mx-auto flex items-center justify-center"
     >
-      {/* 1. Violet Card: Multi Downloader (tilted -8deg) */}
+      {/* 1. Violet Card: Multi Downloader (tilted -6deg) */}
       <motion.div
         animate={
           shouldReduceMotion
@@ -43,11 +43,11 @@ export function FloatingCards() {
             ease: "easeInOut",
           },
         }}
-        className="absolute top-4 left-2 sm:left-6 z-10"
+        className="absolute top-10 left-2 sm:left-4 z-10"
       >
         <Link
           to="/tools/multi-downloader"
-          className="block w-[180px] sm:w-[220px] p-6 sm:p-7 bg-[#5B3DF5] text-white border-2 border-[#0B0B14] rounded-[24px] sm:rounded-[28px] shadow-[8px_8px_0px_#0B0B14] rotate-[-8deg] hover:rotate-[-5deg] hover:scale-105 transition-all duration-300 select-none cursor-pointer"
+          className="block w-[200px] sm:w-[240px] p-6 sm:p-8 bg-[#5B3DF5] text-white border-2 border-[#0B0B14] rounded-[24px] sm:rounded-[28px] shadow-[8px_8px_0px_#0B0B14] rotate-[-6deg] hover:rotate-[-3deg] hover:scale-105 transition-all duration-300 select-none cursor-pointer"
         >
           <span className="block font-black text-xl sm:text-2xl leading-tight tracking-tight">
             Multi
@@ -75,11 +75,11 @@ export function FloatingCards() {
             delay: 0.8,
           },
         }}
-        className="absolute top-16 sm:top-20 right-2 sm:right-4 z-20"
+        className="absolute top-20 right-2 sm:right-4 z-20"
       >
         <Link
           to="/tools/bg-remover"
-          className="block w-[190px] sm:w-[230px] p-6 sm:p-7 bg-[#C8F751] text-[#0B0B14] border-2 border-[#0B0B14] rounded-[24px] sm:rounded-[28px] shadow-[8px_8px_0px_#0B0B14] rotate-[6deg] hover:rotate-[3deg] hover:scale-105 transition-all duration-300 select-none cursor-pointer"
+          className="block w-[190px] sm:w-[220px] p-5 sm:p-7 bg-[#C8F751] text-[#0B0B14] border-2 border-[#0B0B14] rounded-[24px] sm:rounded-[28px] shadow-[8px_8px_0px_#0B0B14] rotate-[6deg] hover:rotate-[3deg] hover:scale-105 transition-all duration-300 select-none cursor-pointer"
         >
           <span className="block font-black text-xl sm:text-2xl leading-tight tracking-tight">
             Background
@@ -89,7 +89,7 @@ export function FloatingCards() {
         </Link>
       </motion.div>
 
-      {/* 3. Orange Card: Upscale to 4K (tilted -3deg) */}
+      {/* 3. Orange Card: Newspaper Match Cut (tilted -3deg) */}
       <motion.div
         animate={
           shouldReduceMotion
@@ -104,19 +104,19 @@ export function FloatingCards() {
             duration: 4.5,
             repeat: Infinity,
             ease: "easeInOut",
-            delay: 1.6,
+            delay: 1.4,
           },
         }}
-        className="absolute bottom-6 sm:bottom-8 left-12 sm:left-20 z-30"
+        className="absolute bottom-4 left-10 sm:left-16 z-30"
       >
         <Link
-          to="/tools/upscaler"
-          className="block w-[180px] sm:w-[220px] p-6 sm:p-7 bg-[#FF7A3D] text-[#0B0B14] border-2 border-[#0B0B14] rounded-[24px] sm:rounded-[28px] shadow-[8px_8px_0px_#0B0B14] rotate-[-3deg] hover:rotate-0 hover:scale-105 transition-all duration-300 select-none cursor-pointer"
+          to="/tools/newspaper-match"
+          className="block w-[190px] sm:w-[230px] p-5 sm:p-7 bg-[#FF7A3D] text-white border-2 border-[#0B0B14] rounded-[24px] sm:rounded-[28px] shadow-[8px_8px_0px_#0B0B14] rotate-[-3deg] hover:rotate-0 hover:scale-105 transition-all duration-300 select-none cursor-pointer"
         >
-          <span className="block font-black text-xl sm:text-2xl leading-tight tracking-tight">
-            Upscale
+          <span className="block font-black text-lg sm:text-xl leading-tight tracking-tight">
+            Newspaper
             <br />
-            to 4K
+            Match Cut
           </span>
         </Link>
       </motion.div>

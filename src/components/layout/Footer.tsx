@@ -124,7 +124,7 @@ export function Footer() {
                 <strong>Zero Tracking Guarantee:</strong> XeroTools operates under a strict privacy-first architecture. We do not sell user data, track web histories across external domains, or store customer files after delivery.
               </p>
               <p>
-                <strong>Fair Usage:</strong> Our multi-downloader, background remover, and resolution upscalers are free for personal, creative, and educational projects.
+                <strong>Fair Usage:</strong> Our multi-downloader and background remover are free for personal, creative, and educational projects.
               </p>
               <p>
                 <strong>Direct Delivery:</strong> All processed downloads belong solely to you. Buffers are automatically flushed and discarded from our edge cache upon transfer completion.

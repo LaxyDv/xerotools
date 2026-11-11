@@ -404,6 +404,53 @@ app.post("/api/upscale", (req, res, next) => {
   }
 });
 
+// 4. Newspaper Match Cut Viral Effect Proxy
+app.post("/api/viral/newspaper-match", upload.any(), async (req, res) => {
+  try {
+    const form = new FormData();
+    Object.keys(req.body || {}).forEach((key) => {
+      form.append(key, String(req.body[key]));
+    });
+
+    const response = await axios.post(`${NODE2IMGBG_BASE_URL}/api/viral/newspaper-match`, form, {
+      headers: form.getHeaders(),
+      timeout: 120000,
+    });
+
+    res.json(response.data);
+  } catch (err: any) {
+    // If backend returns video binary or json
+    if (err.response?.data) {
+      const status = err.response.status || 500;
+      return res.status(status).send(err.response.data);
+    }
+    res.status(500).json({ error: err.message || "Failed to process Newspaper Match Cut" });
+  }
+});
+
+// 5. Flight Map Viral Effect Proxy
+app.post("/api/viral/flight-map", upload.any(), async (req, res) => {
+  try {
+    const form = new FormData();
+    Object.keys(req.body || {}).forEach((key) => {
+      form.append(key, String(req.body[key]));
+    });
+
+    const response = await axios.post(`${NODE2IMGBG_BASE_URL}/api/viral/flight-map`, form, {
+      headers: form.getHeaders(),
+      timeout: 120000,
+    });
+
+    res.json(response.data);
+  } catch (err: any) {
+    if (err.response?.data) {
+      const status = err.response.status || 500;
+      return res.status(status).send(err.response.data);
+    }
+    res.status(500).json({ error: err.message || "Failed to process Flight Map" });
+  }
+});
+
 // The endpoint for multi social media downloader with 12 sequential failovers & client-driven reporting
 app.post("/api/multi-download", async (req, res) => {
   try {

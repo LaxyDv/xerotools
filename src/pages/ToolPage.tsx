@@ -25,13 +25,8 @@ export function ToolPage() {
     return <Navigate to="/features" replace />;
   }
 
-  const needsUrl = [
-    "yt-downloader",
-    "multi-downloader",
-    "yt-auto-sender",
-    "comment-maker",
-  ].includes(tool.id);
-  const needsFile = ["bg-remover", "upscaler"].includes(tool.id);
+  const needsUrl = ["yt-downloader", "multi-downloader"].includes(tool.id);
+  const needsFile = ["bg-remover"].includes(tool.id);
 
   const [inputVal, setInputVal] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);

@@ -15,7 +15,8 @@ const Faq = lazy(() => import("./pages/Faq").then((m) => ({ default: m.Faq })));
 const MultiDownloader = lazy(() => import("./pages/MultiDownloader").then((m) => ({ default: m.MultiDownloader })));
 const DownloaderPage = lazy(() => import("./pages/DownloaderPage").then((m) => ({ default: m.DownloaderPage })));
 const BackgroundRemover = lazy(() => import("./pages/BackgroundRemover").then((m) => ({ default: m.BackgroundRemover })));
-const ResolutionUpscaler = lazy(() => import("./pages/ResolutionUpscaler").then((m) => ({ default: m.ResolutionUpscaler })));
+const NewspaperMatchCut = lazy(() => import("./pages/NewspaperMatchCut").then((m) => ({ default: m.NewspaperMatchCut })));
+const FlightMap = lazy(() => import("./pages/FlightMap").then((m) => ({ default: m.FlightMap })));
 const ToolPage = lazy(() => import("./pages/ToolPage").then((m) => ({ default: m.ToolPage })));
 
 function ScrollToTop() {
@@ -59,10 +60,14 @@ export default function App() {
             <Route path="bg-remover" element={<BackgroundRemover />} />
             <Route path="background-remover" element={<BackgroundRemover />} />
 
-            <Route path="tools/upscaler" element={<ResolutionUpscaler />} />
-            <Route path="tools/resolution-upscaler" element={<ResolutionUpscaler />} />
-            <Route path="upscaler" element={<ResolutionUpscaler />} />
-            <Route path="resolution-upscaler" element={<ResolutionUpscaler />} />
+            {/* Viral Effects Pages */}
+            <Route path="tools/newspaper-match" element={<NewspaperMatchCut />} />
+            <Route path="newspaper-match" element={<NewspaperMatchCut />} />
+            <Route path="tools/newspaper-match-cut" element={<NewspaperMatchCut />} />
+            <Route path="newspaper-match-cut" element={<NewspaperMatchCut />} />
+
+            <Route path="tools/flight-map" element={<FlightMap />} />
+            <Route path="flight-map" element={<FlightMap />} />
 
             {/* Fallback for other tools */}
             <Route path="tools/:toolId" element={<ToolPage />} />
