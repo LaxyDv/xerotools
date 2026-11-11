@@ -199,7 +199,7 @@ export function ResolutionUpscaler() {
     setStatus("processing");
     setErrorMessage(null);
     setProgressPercent(20);
-    setProgressStage(`Connecting to live upscale service (${targetResolution})...`);
+    setProgressStage(`Upscaling Image to ${targetResolution}...`);
 
     try {
       if (!fileToUpload) throw new Error("No image file loaded.");
@@ -308,15 +308,22 @@ export function ResolutionUpscaler() {
               />
 
               {originalImageUrl ? (
-                <div className="flex flex-col items-center gap-3">
-                  <div className="w-32 h-32 rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14]">
+                <div className="flex flex-col items-center gap-3 relative">
+                  {/* Shine Effect Overlay */}
+                  {status === "processing" && (
+                    <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
+                      <div className="absolute inset-0 shine-effect" />
+                    </div>
+                  )}
+                  
+                  <div className="w-32 h-32 rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative z-10">
                     <img
                       src={originalImageUrl}
                       alt="Selected"
                       className="w-full h-full object-cover"
                     />
                   </div>
-                  <div>
+                  <div className="relative z-10">
                     <p className="font-extrabold text-[#0B0B14] text-base">
                       {selectedFile ? selectedFile.name : "Image Selected"}
                     </p>
@@ -350,7 +357,7 @@ export function ResolutionUpscaler() {
               )}
             </label>
 
-            {/* Target Resolution Selection - STRICTLY 1080p, 1440p, 2K */}
+            {/* Target Resolution Selection - LOCKED DURING PROCESSING */}
             <div className="bg-[#EEF0F4] p-4 sm:p-5 rounded-2xl border-2 border-[#0B0B14] space-y-3">
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
@@ -370,10 +377,11 @@ export function ResolutionUpscaler() {
                     key={res.value}
                     type="button"
                     onClick={() => setTargetResolution(res.value)}
+                    disabled={status === "processing"}
                     className={`py-3 px-3 rounded-xl text-center border-2 transition-all cursor-pointer ${
                       targetResolution === res.value
                         ? "bg-[#0B0B14] text-[#C8F751] border-[#0B0B14] shadow-[3px_3px_0px_#FF7A3D]"
-                        : "bg-white text-[#0B0B14] border-[#0B0B14] hover:bg-[#EEF0F4]"
+                        : "bg-white text-[#0B0B14] border-[#0B0B14] hover:bg-[#EEF0F4] disabled:opacity-50 disabled:cursor-not-allowed"
                     }`}
                   >
                     <div className="font-black text-sm">{res.label}</div>
@@ -391,32 +399,18 @@ export function ResolutionUpscaler() {
               </div>
             )}
 
-            {/* Processing State with Spinner */}
+            {/* Processing State with Shine Effect - REMOVED PIPELINE CONTAINER */}
             {status === "processing" && (
               <div className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 text-[#FF7A3D] animate-spin" />
-                    <span className="text-xs font-mono font-bold uppercase text-[#0B0B14]">
-                      Super-Resolution Pipeline
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono font-bold text-[#FF7A3D] bg-white px-2 py-0.5 rounded border border-[#0B0B14]">
-                    POST /upscale ({targetResolution})
-                  </span>
-                </div>
+                <p className="text-sm font-semibold text-[#0B0B14] text-center flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 text-[#FF7A3D] animate-spin" />
+                  {progressStage}
+                </p>
                 <div className="w-full h-3 bg-white rounded-full border border-[#0B0B14] overflow-hidden">
                   <div
                     className="h-full bg-[#FF7A3D] transition-all duration-300"
                     style={{ width: `${progressPercent}%` }}
                   />
-                </div>
-                <p className="text-xs font-mono text-[#0B0B14] text-center font-bold flex items-center justify-center gap-2">
-                  <Loader2 className="w-4 h-4 text-[#FF7A3D] animate-spin" />
-                  {progressStage}
-                </p>
-                <div className="text-[11px] font-mono text-center text-[#3B3D4D]">
-                  Connected to https://api.node2imgbg.de5.net
                 </div>
               </div>
             )}
@@ -591,4 +585,3 @@ export function ResolutionUpscaler() {
     </div>
   );
 }
-

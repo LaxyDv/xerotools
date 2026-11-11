@@ -33,7 +33,7 @@ export function BackgroundRemover() {
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const [resultBlob, setResultBlob] = useState<Blob | null>(null);
   const [resultFileName, setResultFileName] = useState<string>("xero-bg-removed.png");
-  const [progressStage, setProgressStage] = useState<string>("Uploading to image server...");
+  const [progressStage, setProgressStage] = useState<string>("Removing Background...");
   const [status, setStatus] = useState<"idle" | "processing" | "success" | "error">("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -187,7 +187,7 @@ export function BackgroundRemover() {
     setStatus("processing");
     setErrorMessage(null);
     setResultImageUrl(null);
-    setProgressStage("Uploading image to server...");
+    setProgressStage("Removing Background...");
 
     try {
       const result = await removeBackground(file, (stage) => setProgressStage(stage));
@@ -315,15 +315,22 @@ export function BackgroundRemover() {
               />
 
               {originalImageUrl ? (
-                <div className="flex flex-col items-center gap-4">
-                  <div className="w-36 h-36 rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative">
+                <div className="flex flex-col items-center gap-4 relative">
+                  {/* Shine Effect Overlay */}
+                  {status === "processing" && (
+                    <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
+                      <div className="absolute inset-0 shine-effect" />
+                    </div>
+                  )}
+                  
+                  <div className="w-36 h-36 rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative z-10">
                     <img
                       src={originalImageUrl}
                       alt="Preview"
                       className="w-full h-full object-cover"
                     />
                   </div>
-                  <div>
+                  <div className="relative z-10">
                     <p className="font-extrabold text-[#0B0B14] text-base">
                       {selectedFile ? selectedFile.name : "Image Selected"}
                     </p>
@@ -360,31 +367,19 @@ export function BackgroundRemover() {
               </div>
             )}
 
-            {/* Live Progress Feedback with Loading Spinner */}
+            {/* Processing State with Shine Effect - REMOVED PIPELINE CONTAINER */}
             {status === "processing" && (
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3"
               >
-                <div className="flex items-center justify-between text-xs font-mono font-bold">
-                  <span className="text-[#0B0B14] flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
-                    AI SEGMENTATION PIPELINE
-                  </span>
-                  <span className="bg-white px-2 py-0.5 rounded border border-[#0B0B14] text-[#5B3DF5]">
-                    POST /remove-bg
-                  </span>
-                </div>
-                <div className="w-full bg-slate-200 h-3 rounded-full border border-[#0B0B14] overflow-hidden">
-                  <div className="h-full bg-[#C8F751] animate-pulse w-full" />
-                </div>
                 <p className="text-sm font-semibold text-[#0B0B14] text-center flex items-center justify-center gap-2">
                   <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
                   {progressStage}
                 </p>
-                <div className="text-xs font-mono text-center text-[#3B3D4D]">
-                  Connected to https://api.node2imgbg.de5.net
+                <div className="w-full bg-slate-200 h-3 rounded-full border border-[#0B0B14] overflow-hidden">
+                  <div className="h-full bg-[#C8F751] animate-pulse w-full" />
                 </div>
               </motion.div>
             )}
@@ -402,7 +397,7 @@ export function BackgroundRemover() {
               {status === "processing" ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin stroke-[2.5]" />
-                  <span>Segmenting Background...</span>
+                  <span>Removing Background...</span>
                 </>
               ) : (
                 <>
@@ -571,4 +566,3 @@ export function BackgroundRemover() {
     </div>
   );
 }
-
