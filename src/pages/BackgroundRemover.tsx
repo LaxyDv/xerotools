@@ -298,7 +298,7 @@ export function BackgroundRemover() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`flex flex-col items-center justify-center w-full min-h-[280px] border-3 border-dashed rounded-3xl cursor-pointer transition-all p-8 text-center relative ${
+              className={`flex flex-col items-center justify-center w-full min-h-[350px] border-3 border-dashed rounded-3xl cursor-pointer transition-all p-8 text-center relative ${
                 isDraggingFile
                   ? "border-[#5B3DF5] bg-[#5B3DF5]/15 scale-[1.01] shadow-[6px_6px_0px_#5B3DF5]"
                   : selectedFile
@@ -315,22 +315,24 @@ export function BackgroundRemover() {
               />
 
               {originalImageUrl ? (
-                <div className="flex flex-col items-center gap-4 relative">
-                  {/* Shine Effect Overlay */}
-                  {status === "processing" && (
-                    <div className="absolute inset-0 overflow-hidden rounded-2xl pointer-events-none">
-                      <div className="absolute inset-0 shine-effect" />
+                <div className="flex flex-col items-center gap-4 w-full">
+                  {/* Image Container with Shine Effect OVER the image */}
+                  <div className="relative w-full max-w-sm aspect-square">
+                    <div className="w-full h-full rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative">
+                      <img
+                        src={originalImageUrl}
+                        alt="Preview"
+                        className="w-full h-full object-contain"
+                      />
+                      
+                      {/* Shine Effect Overlay - ON TOP of image */}
+                      {status === "processing" && (
+                        <div className="absolute inset-0 shine-effect-overlay pointer-events-none" />
+                      )}
                     </div>
-                  )}
-                  
-                  <div className="w-36 h-36 rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative z-10">
-                    <img
-                      src={originalImageUrl}
-                      alt="Preview"
-                      className="w-full h-full object-cover"
-                    />
                   </div>
-                  <div className="relative z-10">
+                  
+                  <div className="text-center">
                     <p className="font-extrabold text-[#0B0B14] text-base">
                       {selectedFile ? selectedFile.name : "Image Selected"}
                     </p>
@@ -367,22 +369,7 @@ export function BackgroundRemover() {
               </div>
             )}
 
-            {/* Processing State with Shine Effect - REMOVED PIPELINE CONTAINER */}
-            {status === "processing" && (
-              <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3"
-              >
-                <p className="text-sm font-semibold text-[#0B0B14] text-center flex items-center justify-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
-                  {progressStage}
-                </p>
-                <div className="w-full bg-slate-200 h-3 rounded-full border border-[#0B0B14] overflow-hidden">
-                  <div className="h-full bg-[#C8F751] animate-pulse w-full" />
-                </div>
-              </motion.div>
-            )}
+
 
             {/* Action Button */}
             <button

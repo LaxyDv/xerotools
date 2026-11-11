@@ -144,21 +144,22 @@
   }
 }
 
-/* Shine/Shimmer Animation for Processing Images */
-.shine-effect {
+/* Shine/Shimmer Animation OVER the image */
+.shine-effect-overlay {
   background: linear-gradient(
     105deg,
     transparent 0%,
     transparent 40%,
-    rgba(255, 255, 255, 0.6) 45%,
-    rgba(255, 255, 255, 0.8) 50%,
-    rgba(255, 255, 255, 0.6) 55%,
+    rgba(255, 255, 255, 0.7) 45%,
+    rgba(255, 255, 255, 0.9) 50%,
+    rgba(255, 255, 255, 0.7) 55%,
     transparent 60%,
     transparent 100%
   );
   background-size: 200% 100%;
   animation: shine 1.5s ease-in-out infinite;
   pointer-events: none;
+  z-index: 10;
 }
 
 @keyframes shine {
