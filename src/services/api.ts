@@ -119,7 +119,7 @@ export async function prepareMedia(
 }
 
 export interface JobStatusResponse {
-  status: "starting" | "downloading" | "processing" | "ready" | "failed";
+  status: "starting" | "downloading" | "merging" | "processing" | "ready" | "completed" | "failed";
   percent: number;
   speed?: string;
   filename?: string;
@@ -147,7 +147,7 @@ export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
 export async function probeJobReady(jobId: string): Promise<{ ready: boolean; status: number; percent?: number; speed?: string; filename?: string }> {
   try {
     const jobStatus = await getJobStatus(jobId);
-    if (jobStatus.status === "ready" || jobStatus.percent >= 100) {
+    if (jobStatus.status === "completed" || jobStatus.status === "ready") {
       return { ready: true, status: 200, percent: 100, filename: jobStatus.filename };
     }
     return { ready: false, status: 408, percent: jobStatus.percent, speed: jobStatus.speed };

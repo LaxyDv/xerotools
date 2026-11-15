@@ -1,18 +1,31 @@
-import { useState, useRef, ChangeEvent, DragEvent } from "react";
+import { useState, useEffect, useRef, ChangeEvent, DragEvent } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "motion/react";
 import {
+  removeBackground,
+  preload,
+  Config,
+} from "@imgly/background-removal";
+import {
   UploadCloud,
   DownloadCloud,
-  Sparkles,
   ArrowLeft,
   CheckCircle2,
   AlertCircle,
   Loader2,
   RotateCcw,
   Palette,
+  Image as ImageIcon,
+  Sparkles,
+  Clock,
+  ShieldCheck,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
+
+const ASSET_CDN_PATH =
+  "https://staticimgly.com/@imgly/background-removal-data/1.7.0/dist/";
+
+const AUTO_CLEAR_DURATION_MS = 5 * 60 * 1000; // 300,000 ms (5 minutes)
 
 const BG_COLORS = [
   { name: "Transparent", value: "transparent", type: "pattern" },
@@ -22,60 +35,287 @@ const BG_COLORS = [
   { name: "Electric Violet", value: "#5B3DF5", type: "solid" },
   { name: "Warm Orange", value: "#FF7A3D", type: "solid" },
   { name: "Soft Pink", value: "#FFB8E0", type: "solid" },
-  { name: "Sunset Gradient", value: "linear-gradient(135deg, #FF7A3D 0%, #FFB8E0 100%)", type: "gradient" },
-  { name: "Cyber Gradient", value: "linear-gradient(135deg, #5B3DF5 0%, #C8F751 100%)", type: "gradient" },
 ];
 
+// Shared singleton state so global layout preloading and page mount share the cached session
+let activeDevice: "gpu" | "cpu" = "gpu";
+let preloadPromise: Promise<void> | null = null;
+let engineCached = false;
+
+function getEngineConfig(
+  device: "gpu" | "cpu",
+  onProgress?: (key: string, current: number, total: number) => void
+): Config {
+  return {
+    publicPath: ASSET_CDN_PATH,
+    model: "isnet", // Highest quality full-precision ISNet model for sharp edges
+    device,
+    debug: false,
+    rescale: true,
+    output: {
+      format: "image/png",
+      quality: 1.0,
+    },
+    ...(onProgress ? { progress: onProgress } : {}),
+  };
+}
+
+export function preloadBackgroundService(): Promise<void> {
+  if (engineCached) return Promise.resolve();
+  if (preloadPromise) return preloadPromise;
+
+  preloadPromise = (async () => {
+    const startTime = Date.now();
+    try {
+      const hasWebGPU =
+        typeof navigator !== "undefined" && "gpu" in navigator;
+      activeDevice = hasWebGPU ? "gpu" : "cpu";
+      await preload(getEngineConfig(activeDevice));
+    } catch {
+      activeDevice = "cpu";
+      try {
+        await preload(getEngineConfig("cpu"));
+      } catch {
+        // Retry allowed on demand during upload
+      }
+    }
+
+    const elapsed = Date.now() - startTime;
+    if (elapsed < 1800) {
+      await new Promise((resolve) => setTimeout(resolve, 1800 - elapsed));
+    }
+
+    engineCached = true;
+  })();
+
+  return preloadPromise;
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const clamped = Math.max(0, totalSeconds);
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
 export function BackgroundRemover() {
+  const [isServerReady, setIsServerReady] = useState<boolean>(engineCached);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [originalImageUrl, setOriginalImageUrl] = useState<string | null>(null);
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const [resultBlob, setResultBlob] = useState<Blob | null>(null);
-  const [resultFileName, setResultFileName] = useState<string>("xero-bg-removed.png");
-  const [progressStage, setProgressStage] = useState<string>("Removing Background...");
-  const [status, setStatus] = useState<"idle" | "processing" | "success" | "error">("idle");
+  const [status, setStatus] = useState<
+    "idle" | "processing" | "success" | "error"
+  >("idle");
+  const [progress, setProgress] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  
-  // Customization
   const [activeBg, setActiveBg] = useState(BG_COLORS[0]);
-  const [sliderPos, setSliderPos] = useState<number>(50); // percentage 0 - 100
-  const [isDraggingSlider, setIsDraggingSlider] = useState(false);
-  const sliderContainerRef = useRef<HTMLDivElement>(null);
+
+  // 5-Minute Auto-Clear Privacy & Memory Timer
+  const [secondsRemaining, setSecondsRemaining] = useState<number>(300);
+  const [isPrivacyCleared, setIsPrivacyCleared] = useState<boolean>(false);
+
+  const progressTimerRef = useRef<number | null>(null);
+  const resultUrlRef = useRef<string | null>(null);
+  const originalUrlRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Silent pre-download on mount
+  useEffect(() => {
+    let mounted = true;
+    if (engineCached) {
+      setIsServerReady(true);
+      return;
+    }
+
+    preloadBackgroundService().then(() => {
+      if (mounted) {
+        setIsServerReady(true);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      if (progressTimerRef.current) {
+        window.clearInterval(progressTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Track refs and revoke object URLs on unmount or replacement
+  useEffect(() => {
+    originalUrlRef.current = originalImageUrl;
+    return () => {
+      if (originalImageUrl) URL.revokeObjectURL(originalImageUrl);
+    };
+  }, [originalImageUrl]);
+
+  useEffect(() => {
+    resultUrlRef.current = resultImageUrl;
+    return () => {
+      if (resultImageUrl) URL.revokeObjectURL(resultImageUrl);
+    };
+  }, [resultImageUrl]);
+
+  // 5-minute (300,000 ms) auto-clear countdown & Blob memory revocation
+  useEffect(() => {
+    if (status !== "success" || !resultImageUrl || isPrivacyCleared) {
+      return;
+    }
+
+    const expiresAt = Date.now() + AUTO_CLEAR_DURATION_MS;
+    setSecondsRemaining(300);
+
+    const clearProcessedImage = () => {
+      if (resultUrlRef.current) {
+        URL.revokeObjectURL(resultUrlRef.current);
+        resultUrlRef.current = null;
+      }
+      if (originalUrlRef.current) {
+        URL.revokeObjectURL(originalUrlRef.current);
+        originalUrlRef.current = null;
+      }
+      setResultImageUrl(null);
+      setResultBlob(null);
+      setOriginalImageUrl(null);
+      setSelectedFile(null);
+      setSecondsRemaining(0);
+      setIsPrivacyCleared(true);
+    };
+
+    const intervalId = window.setInterval(() => {
+      const remaining = Math.max(
+        0,
+        Math.ceil((expiresAt - Date.now()) / 1000)
+      );
+      setSecondsRemaining(remaining);
+      if (remaining <= 0) {
+        window.clearInterval(intervalId);
+        clearProcessedImage();
+      }
+    }, 1000);
+
+    const timeoutId = window.setTimeout(() => {
+      window.clearInterval(intervalId);
+      clearProcessedImage();
+    }, AUTO_CLEAR_DURATION_MS);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(timeoutId);
+    };
+  }, [status, resultImageUrl, isPrivacyCleared]);
 
   const validateFile = (file: File): boolean => {
     const allowed = [".png", ".jpg", ".jpeg", ".webp"];
     const nameLower = file.name.toLowerCase();
-    const isAllowed = allowed.some((ext) => nameLower.endsWith(ext));
+    const isAllowed =
+      allowed.some((ext) => nameLower.endsWith(ext)) ||
+      ["image/png", "image/jpeg", "image/webp"].includes(file.type);
+
     if (!isAllowed) {
-      setErrorMessage("Invalid file format. Allowed formats: .png, .jpg, .jpeg, .webp only.");
+      setErrorMessage(
+        "Unsupported file format. Please upload a PNG, JPG, or WEBP image."
+      );
       setStatus("error");
       return false;
     }
-    if (file.size > 15 * 1024 * 1024) {
-      setErrorMessage("File size exceeds maximum allowed limit of 15MB.");
+    if (file.size > 20 * 1024 * 1024) {
+      setErrorMessage("File size exceeds maximum allowed limit of 20MB.");
       setStatus("error");
       return false;
     }
     return true;
   };
 
+  const processImageFile = async (file: File) => {
+    if (!validateFile(file)) return;
+
+    const previewUrl = URL.createObjectURL(file);
+    setSelectedFile(file);
+    setOriginalImageUrl(previewUrl);
+    setResultImageUrl(null);
+    setResultBlob(null);
+    setErrorMessage(null);
+    setIsPrivacyCleared(false);
+    setSecondsRemaining(300);
+    setStatus("processing");
+    setProgress(5);
+
+    if (progressTimerRef.current) {
+      window.clearInterval(progressTimerRef.current);
+    }
+
+    progressTimerRef.current = window.setInterval(() => {
+      setProgress((prev) => {
+        if (prev >= 92) return prev;
+        const step = prev < 45 ? 4 : prev < 75 ? 2 : 1;
+        return Math.min(92, prev + step);
+      });
+    }, 180);
+
+    const handleProgress = (key: string, current: number, total: number) => {
+      if (!total) return;
+      if (key.startsWith("compute:")) {
+        const mapped = Math.round(25 + (current / total) * 70);
+        setProgress((prev) => Math.max(prev, Math.min(96, mapped)));
+      }
+    };
+
+    try {
+      let outputBlob: Blob;
+      try {
+        outputBlob = await removeBackground(
+          file,
+          getEngineConfig(activeDevice, handleProgress)
+        );
+      } catch (gpuErr) {
+        if (activeDevice === "gpu") {
+          activeDevice = "cpu";
+          outputBlob = await removeBackground(
+            file,
+            getEngineConfig("cpu", handleProgress)
+          );
+        } else {
+          throw gpuErr;
+        }
+      }
+
+      if (progressTimerRef.current) {
+        window.clearInterval(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+
+      setProgress(100);
+      const outUrl = URL.createObjectURL(outputBlob);
+      setResultBlob(outputBlob);
+      setResultImageUrl(outUrl);
+      setStatus("success");
+    } catch {
+      if (progressTimerRef.current) {
+        window.clearInterval(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+      setStatus("error");
+      setErrorMessage(
+        "Secure server encountered an issue processing this photo. Please try again with a different image."
+      );
+    }
+  };
+
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    if (!isServerReady || status === "processing") return;
     if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      if (!validateFile(file)) return;
-      setSelectedFile(file);
-      const previewUrl = URL.createObjectURL(file);
-      setOriginalImageUrl(previewUrl);
-      setStatus("idle");
-      setResultImageUrl(null);
-      setErrorMessage(null);
+      processImageFile(e.target.files[0]);
+      e.target.value = "";
     }
   };
 
   const handleDragOver = (e: DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!isServerReady || status === "processing") return;
     if (!isDraggingFile) setIsDraggingFile(true);
   };
 
@@ -89,76 +329,25 @@ export function BackgroundRemover() {
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingFile(false);
+    if (!isServerReady || status === "processing") return;
 
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      if (!validateFile(file)) return;
-      setSelectedFile(file);
-      const previewUrl = URL.createObjectURL(file);
-      setOriginalImageUrl(previewUrl);
-      setStatus("idle");
-      setResultImageUrl(null);
-      setErrorMessage(null);
+      processImageFile(e.dataTransfer.files[0]);
     }
   };
 
-  // DIRECT API CALL - NO BROKEN FALLBACKS
-  const processImage = async () => {
-    if (!selectedFile) return;
-
-    if (!validateFile(selectedFile)) return;
-
-    setStatus("processing");
-    setErrorMessage(null);
-    setResultImageUrl(null);
-    setProgressStage("Removing Background...");
-
-    const formData = new FormData();
-    formData.append("file", selectedFile);
-
-    try {
-      // Direct fetch to your Cloudflare-tunneled backend
-      const response = await fetch("https://api.node2imgbg.de5.net/remove-bg", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(errText || "Server failed to process image.");
-      }
-
-      // Handle the blob correctly
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      
-      setResultImageUrl(url);
-      setResultBlob(blob);
-      setResultFileName("xero-bg-removed.png");
-      setStatus("success");
-    } catch (err: any) {
-      console.error("BG Removal failed:", err);
-      setStatus("error");
-      setErrorMessage("Processing failed. The server might be busy. Please try again in a minute.");
-    }
-  };
-
-  // Slider drag handling
-  const handleSliderMove = (clientX: number) => {
-    if (!sliderContainerRef.current) return;
-    const rect = sliderContainerRef.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
-    const percent = Math.round((x / rect.width) * 100);
-    setSliderPos(percent);
-  };
-
-  const handleDownloadComposite = () => {
+  const handleDownloadPng = () => {
     if (!resultImageUrl || !resultBlob) return;
+
+    const baseName = selectedFile?.name
+      ? selectedFile.name.replace(/\.[^/.]+$/, "")
+      : "image";
+    const downloadName = `${baseName}-no-bg.png`;
 
     if (activeBg.value === "transparent") {
       const a = document.createElement("a");
-      a.href = URL.createObjectURL(resultBlob);
-      a.download = resultFileName;
+      a.href = resultImageUrl;
+      a.download = downloadName;
       a.click();
       return;
     }
@@ -168,343 +357,350 @@ export function BackgroundRemover() {
     if (!ctx) return;
 
     const img = new Image();
-    img.crossOrigin = "anonymous";
     img.onload = () => {
-      canvas.width = img.width;
-      canvas.height = img.height;
-
-      if (activeBg.value !== "transparent") {
-        if (activeBg.type === "gradient") {
-          const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-          if (activeBg.name.includes("Sunset")) {
-            grad.addColorStop(0, "#FF7A3D");
-            grad.addColorStop(1, "#FFB8E0");
-          } else {
-            grad.addColorStop(0, "#5B3DF5");
-            grad.addColorStop(1, "#C8F751");
-          }
-          ctx.fillStyle = grad;
-        } else {
-          ctx.fillStyle = activeBg.value;
-        }
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-      }
-
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      ctx.fillStyle = activeBg.value;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0);
 
-      canvas.toBlob((blob) => {
-        if (blob) {
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = "xero-bg-custom.png";
-          a.click();
-        }
-      }, "image/png");
+      canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `${baseName}-custom-bg.png`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+        },
+        "image/png",
+        1.0
+      );
     };
     img.src = resultImageUrl;
   };
 
+  const handleReset = () => {
+    if (resultUrlRef.current) {
+      URL.revokeObjectURL(resultUrlRef.current);
+      resultUrlRef.current = null;
+    }
+    if (originalUrlRef.current) {
+      URL.revokeObjectURL(originalUrlRef.current);
+      originalUrlRef.current = null;
+    }
+    setStatus("idle");
+    setSelectedFile(null);
+    setOriginalImageUrl(null);
+    setResultImageUrl(null);
+    setResultBlob(null);
+    setProgress(0);
+    setErrorMessage(null);
+    setIsPrivacyCleared(false);
+    setSecondsRemaining(300);
+    setActiveBg(BG_COLORS[0]);
+  };
+
   return (
-    <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-12">
-      {/* Top Navigation */}
-      <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 mb-6 sm:mb-8">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-white text-[#0B0B14] font-bold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[3px_3px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] transition-all cursor-pointer z-10"
-        >
-          <ArrowLeft className="w-4 h-4 stroke-[2.5]" />
-          <span>Back</span>
-        </Link>
-        <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
-          <Badge>POWERED BY XQD</Badge>
+    <div className="min-h-screen bg-[#F8F9FA] text-[#0B0B14]">
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        {/* Top Navigation */}
+        <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 mb-6 sm:mb-8">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-white text-[#0B0B14] font-bold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer z-10"
+          >
+            <ArrowLeft className="w-4 h-4 stroke-[2.5]" />
+            <span>Back</span>
+          </Link>
+          <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
+            <Badge>POWERED BY XQD</Badge>
+          </div>
         </div>
-      </div>
 
-      {/* Header */}
-      <div className="text-center max-w-3xl mx-auto mb-10">
-        <h1 className="text-4xl sm:text-6xl font-extrabold text-[#0B0B14] tracking-[-0.04em] mb-4">
-          Background <span className="bg-[#C8F751] text-[#0B0B14] px-3 py-0.5 rounded-2xl shadow-[4px_4px_0px_#0B0B14] inline-block -rotate-1">Remover</span>
-        </h1>
-        <p className="text-base sm:text-xl text-[#3B3D4D] font-medium leading-relaxed">
-          Erase backgrounds in seconds with sub-pixel edge detection. Completely free, no watermarks, and 100% full original resolution export.
-        </p>
-      </div>
+        {/* Header */}
+        <div className="text-center max-w-3xl mx-auto mb-10">
+          <h1 className="text-4xl sm:text-6xl font-black text-[#0B0B14] tracking-[-0.04em] mb-4">
+            Background{" "}
+            <span className="bg-[#C8F751] text-[#0B0B14] px-3 py-1 rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] inline-block -rotate-1">
+              Remover
+            </span>
+          </h1>
+          <p className="text-base sm:text-xl text-[#3B3D4D] font-medium leading-relaxed">
+            Erase backgrounds in seconds with studio-grade edge precision.
+            Transparent high-resolution PNG exports with zero watermarks.
+          </p>
+        </div>
 
-      {/* Main Interaction Card */}
-      <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10">
-        {status !== "success" ? (
-          <div className="max-w-2xl mx-auto space-y-6">
-            {/* Upload Zone */}
-            <label
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              className={`flex flex-col items-center justify-center w-full min-h-[350px] border-3 border-dashed rounded-3xl cursor-pointer transition-all p-8 text-center relative ${
-                isDraggingFile
-                  ? "border-[#5B3DF5] bg-[#5B3DF5]/15 scale-[1.01] shadow-[6px_6px_0px_#5B3DF5]"
-                  : selectedFile
-                  ? "border-[#5B3DF5] bg-[#5B3DF5]/5"
-                  : "border-[#0B0B14] hover:bg-[#EEF0F4]"
-              }`}
-            >
-              <input
-                type="file"
-                className="hidden"
-                accept="image/png,image/jpeg,image/webp,image/jpg"
-                onChange={handleFileUpload}
-                disabled={status === "processing"}
-              />
+        {/* Main Card */}
+        <div className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10">
+          {status !== "success" ? (
+            <div className="max-w-2xl mx-auto space-y-6">
+              {/* Upload Dropzone */}
+              <label
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className={`flex flex-col items-center justify-center w-full min-h-[340px] border-2 border-dashed border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-3xl transition-all p-8 text-center relative ${
+                  !isServerReady || status === "processing"
+                    ? "bg-[#F8F9FA] opacity-80 cursor-not-allowed"
+                    : isDraggingFile
+                    ? "border-[#5B3DF5] bg-[#5B3DF5]/10 scale-[1.01] cursor-pointer"
+                    : "bg-[#F8F9FA] hover:bg-[#EEF0F4] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] cursor-pointer"
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  accept="image/png,image/jpeg,image/webp,image/jpg"
+                  onChange={handleFileUpload}
+                  disabled={!isServerReady || status === "processing"}
+                />
 
-              {originalImageUrl ? (
-                <div className="flex flex-col items-center gap-4 w-full">
-                  {/* Image Container with Shine Effect OVER the image */}
-                  <div className="relative w-full max-w-sm aspect-square">
-                    <div className="w-full h-full rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative">
-                      <img
-                        src={originalImageUrl}
-                        alt="Preview"
-                        className="w-full h-full object-contain"
-                      />
-                      
-                      {/* Shine Effect Overlay - ON TOP of image */}
-                      {status === "processing" && (
-                        <div className="absolute inset-0 shine-effect-overlay pointer-events-none z-10" />
-                      )}
+                {!isServerReady ? (
+                  /* STATE 1: Server Warmup */
+                  <div className="flex flex-col items-center justify-center space-y-4">
+                    <div className="w-16 h-16 rounded-2xl bg-white border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center">
+                      <Loader2 className="w-8 h-8 text-[#5B3DF5] animate-spin stroke-[2.5]" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="text-lg sm:text-xl font-black text-[#0B0B14]">
+                        Please wait 2-4 Sec, server is busy...
+                      </h3>
+                      <p className="text-sm text-[#3B3D4D] font-medium">
+                        Allocating dedicated secure processing node
+                      </p>
                     </div>
                   </div>
-                  
-                  <div className="text-center">
-                    <p className="font-extrabold text-[#0B0B14] text-base">
-                      {selectedFile ? selectedFile.name : "Image Selected"}
+                ) : originalImageUrl && status === "processing" ? (
+                  /* STATE 3 Preview: Processing uploaded image with shimmer */
+                  <div className="flex flex-col items-center gap-4 w-full">
+                    <div className="relative w-full max-w-xs aspect-square">
+                      <div className="w-full h-full rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] relative bg-white">
+                        <img
+                          src={originalImageUrl}
+                          alt="Uploaded preview"
+                          className="w-full h-full object-contain"
+                        />
+                        <div className="absolute inset-0 shine-effect-overlay pointer-events-none z-10" />
+                      </div>
+                    </div>
+                    <p className="font-black text-[#0B0B14] text-sm truncate max-w-full">
+                      {selectedFile?.name}
                     </p>
-                    <p className="text-xs font-mono text-[#3B3D4D] mt-1">
-                      Click or drop another photo here to change image
+                  </div>
+                ) : (
+                  /* STATE 2: Ready for upload */
+                  <div className="flex flex-col items-center justify-center">
+                    <div
+                      className={`w-16 h-16 rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mb-4 transition-all ${
+                        isDraggingFile
+                          ? "bg-[#5B3DF5] text-white scale-110"
+                          : "bg-[#C8F751] text-[#0B0B14]"
+                      }`}
+                    >
+                      <UploadCloud className="w-8 h-8 stroke-[2.5]" />
+                    </div>
+                    <h3 className="text-xl sm:text-2xl font-black text-[#0B0B14] mb-1.5">
+                      {isDraggingFile
+                        ? "Drop your photo right here"
+                        : "Drag and drop your photo here"}
+                    </h3>
+                    <p className="text-sm text-[#3B3D4D] font-medium mb-4">
+                      Click to upload an image file for instant background removal
+                    </p>
+                    <span className="text-xs font-mono font-bold text-[#0B0B14] bg-white px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14]">
+                      PNG · JPG · WEBP (MAX 20MB)
+                    </span>
+                  </div>
+                )}
+              </label>
+
+              {/* STATE 3: Processing Progress Bar */}
+              {status === "processing" && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="p-5 bg-[#F8F9FA] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl space-y-3"
+                >
+                  <div className="flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#0B0B14] stroke-[2.5]" />
+                    <p className="text-sm font-black text-[#0B0B14] tabular-nums">
+                      Processing on secure server... {progress}%
+                    </p>
+                  </div>
+                  <div className="w-full bg-white h-4 rounded-full border-2 border-[#0B0B14] overflow-hidden p-0.5">
+                    <div
+                      className="h-full bg-[#C8F751] rounded-full transition-all duration-200 border-r-2 border-[#0B0B14]"
+                      style={{ width: `${progress}%` }}
+                    />
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Error Banner */}
+              {status === "error" && errorMessage && (
+                <div className="p-4 bg-red-100 border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl text-[#0B0B14] text-sm font-bold flex items-center gap-3">
+                  <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+            </div>
+          ) : isPrivacyCleared || !resultImageUrl ? (
+            /* 5-MINUTE AUTO-CLEAR PRIVACY MESSAGE */
+            <div className="max-w-xl mx-auto py-12 text-center space-y-6">
+              <div className="w-16 h-16 rounded-2xl bg-[#C8F751] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mx-auto">
+                <ShieldCheck className="w-8 h-8 text-[#0B0B14] stroke-[2.5]" />
+              </div>
+
+              <div className="p-6 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14]">
+                <p className="text-lg sm:text-xl font-black text-[#0B0B14]">
+                  🔒 Server automatically cleared your image for privacy. Process a new photo.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleReset}
+                className="w-full py-4 px-6 bg-[#C8F751] text-[#0B0B14] font-black text-base rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-5 h-5 stroke-[2.5]" />
+                <span>Process a New Photo</span>
+              </button>
+            </div>
+          ) : (
+            /* RESULT AREA: Original Left vs Processed Right */
+            <div className="space-y-8">
+              {/* Top Result Header */}
+              <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b-2 border-[#0B0B14]">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-[#C8F751] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center">
+                    <CheckCircle2 className="w-6 h-6 text-[#0B0B14] stroke-[2.5]" />
+                  </div>
+                  <div>
+                    <h2 className="font-black text-2xl text-[#0B0B14]">
+                      Background Removed
+                    </h2>
+                    <p className="text-xs font-mono font-bold text-[#3B3D4D]">
+                      Full-resolution transparent PNG ready
                     </p>
                   </div>
                 </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center">
-                  <div className={`w-16 h-16 rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center mb-4 transition-all ${
-                    isDraggingFile ? "bg-[#5B3DF5] text-white scale-110" : "bg-[#C8F751] text-[#0B0B14]"
-                  }`}>
-                    <UploadCloud className="w-8 h-8 stroke-[2.5]" />
+
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="px-4 py-2.5 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
+                >
+                  <RotateCcw className="w-4 h-4 stroke-[2.5]" />
+                  <span>Upload Another Photo</span>
+                </button>
+              </div>
+
+              {/* Two-Column Side-by-Side Comparison */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+                {/* LEFT: Original Image */}
+                <div className="flex flex-col space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold uppercase text-[#0B0B14]">
+                      <ImageIcon className="w-4 h-4 text-[#3B3D4D]" />
+                      Original Photo
+                    </span>
                   </div>
-                  <h3 className="text-xl font-extrabold text-[#0B0B14] mb-1">
-                    {isDraggingFile ? "Drop image file here!" : "Drag and drop your photo here"}
-                  </h3>
-                  <p className="text-sm text-[#3B3D4D] font-medium mb-3">
-                    {isDraggingFile ? "Release to load photo into eraser" : "or click to browse from your computer or camera roll"}
-                  </p>
-                  <span className="text-xs font-mono text-[#3B3D4D] bg-white px-3 py-1 rounded-lg border border-[#0B0B14]">
-                    Supports PNG, JPG, WEBP (Up to 15MB)
+                  <div className="flex-1 min-h-[320px] sm:min-h-[380px] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#F8F9FA] overflow-hidden flex items-center justify-center p-3">
+                    {originalImageUrl && (
+                      <img
+                        src={originalImageUrl}
+                        alt="Original upload"
+                        className="max-h-[360px] w-full h-full object-contain"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* RIGHT: Processed PNG with Checkerboard Transparency */}
+                <div className="flex flex-col space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold uppercase text-[#0B0B14]">
+                      <Sparkles className="w-4 h-4 text-[#5B3DF5]" />
+                      Transparent Result
+                    </span>
+                  </div>
+                  <div
+                    className="flex-1 min-h-[320px] sm:min-h-[380px] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] overflow-hidden flex items-center justify-center p-3"
+                    style={{
+                      background:
+                        activeBg.value === "transparent"
+                          ? "repeating-conic-gradient(#E2E8F0 0% 25%, #FFFFFF 0% 50%) 50% / 22px 22px"
+                          : activeBg.value,
+                    }}
+                  >
+                    <img
+                      src={resultImageUrl}
+                      alt="Processed transparent result"
+                      className="max-h-[360px] w-full h-full object-contain"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional Backdrop Color Selector */}
+              <div className="bg-[#F8F9FA] p-5 rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-3">
+                <div className="flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-[#0B0B14]" />
+                  <span className="text-xs font-mono font-bold uppercase text-[#0B0B14]">
+                    Background Color
                   </span>
                 </div>
-              )}
-            </label>
-
-            {/* Error Message */}
-            {status === "error" && errorMessage && (
-              <div className="p-4 bg-red-100 border-2 border-red-500 rounded-2xl text-red-900 text-xs font-medium flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-                <span>{errorMessage}</span>
-              </div>
-            )}
-
-            {/* Processing State */}
-            {status === "processing" && (
-              <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="p-5 bg-[#EEF0F4] border-2 border-[#0B0B14] rounded-2xl space-y-3"
-              >
-                <p className="text-sm font-semibold text-[#0B0B14] text-center flex items-center justify-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#5B3DF5]" />
-                  {progressStage}
-                </p>
-                <div className="w-full bg-slate-200 h-3 rounded-full border border-[#0B0B14] overflow-hidden">
-                  <div className="h-full bg-[#C8F751] animate-pulse w-full" />
-                </div>
-              </motion.div>
-            )}
-
-            {/* Action Button */}
-            <button
-              onClick={() => processImage()}
-              disabled={(!selectedFile && !originalImageUrl) || status === "processing"}
-              className={`w-full py-4 px-6 rounded-2xl font-black text-base flex items-center justify-center gap-3 border-2 border-[#0B0B14] transition-all cursor-pointer ${
-                (!selectedFile && !originalImageUrl) || status === "processing"
-                  ? "bg-slate-200 text-slate-400 border-slate-300 cursor-not-allowed"
-                  : "bg-[#C8F751] text-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[10px_10px_0px_#0B0B14]"
-              }`}
-            >
-              {status === "processing" ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin stroke-[2.5]" />
-                  <span>Removing Background...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-5 h-5" />
-                  <span>Remove Background (1-Click)</span>
-                </>
-              )}
-            </button>
-          </div>
-        ) : (
-          /* SUCCESS COMPARISON SLIDER & CONTROLS */
-          <div className="space-y-8">
-            {/* Action Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b-2 border-[#0B0B14]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#C8F751] border-2 border-[#0B0B14] flex items-center justify-center shadow-[2px_2px_0px_#0B0B14]">
-                  <CheckCircle2 className="w-6 h-6 text-[#0B0B14]" />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-xl text-[#0B0B14]">Background Erased!</h3>
-                  <p className="text-xs font-mono text-[#3B3D4D]">Drag slider to compare Before / After</p>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {BG_COLORS.map((bg) => (
+                    <button
+                      key={bg.name}
+                      type="button"
+                      onClick={() => setActiveBg(bg)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2 ${
+                        activeBg.name === bg.name
+                          ? "bg-[#C8F751] text-[#0B0B14]"
+                          : "bg-white text-[#0B0B14]"
+                      }`}
+                    >
+                      <span
+                        className="w-4 h-4 rounded-full border-2 border-[#0B0B14]"
+                        style={{
+                          background:
+                            bg.value === "transparent"
+                              ? "repeating-conic-gradient(#cbd5e1 0% 25%, #ffffff 0% 50%) 50% / 6px 6px"
+                              : bg.value,
+                        }}
+                      />
+                      <span>{bg.name}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div className="flex items-center gap-3">
+              {/* Full-Width Lime Download Button + Auto-Delete Security Countdown */}
+              <div className="flex flex-col sm:flex-row items-stretch gap-4">
                 <button
-                  onClick={() => {
-                    setStatus("idle");
-                    setResultImageUrl(null);
-                    setSelectedFile(null);
-                    setOriginalImageUrl(null);
-                  }}
-                  className="px-4 py-2 bg-white text-[#0B0B14] font-bold text-xs rounded-xl border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] hover:translate-x-[-1px] transition-all cursor-pointer flex items-center gap-1.5"
+                  type="button"
+                  onClick={handleDownloadPng}
+                  className="flex-1 w-full py-4 px-6 bg-[#C8F751] text-[#0B0B14] font-black text-lg rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center justify-center gap-3"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>New Photo</span>
+                  <DownloadCloud className="w-6 h-6 stroke-[2.5]" />
+                  <span>Download High-Resolution PNG</span>
                 </button>
 
-                {activeBg.value === "transparent" ? (
-                  <a
-                    href={resultImageUrl!}
-                    download={resultFileName}
-                    className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
-                  >
-                    <DownloadCloud className="w-4 h-4 stroke-[2.5]" />
-                    <span>Download Clean PNG</span>
-                  </a>
-                ) : (
-                  <button
-                    onClick={handleDownloadComposite}
-                    className="px-6 py-2.5 bg-[#5B3DF5] text-white font-extrabold text-sm rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-1px] hover:translate-y-[-1px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer flex items-center gap-2"
-                  >
-                    <DownloadCloud className="w-4 h-4 stroke-[2.5]" />
-                    <span>Download Clean PNG</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Split Screen Before / After Slider */}
-            <div
-              ref={sliderContainerRef}
-              onMouseDown={() => setIsDraggingSlider(true)}
-              onMouseUp={() => setIsDraggingSlider(false)}
-              onMouseLeave={() => setIsDraggingSlider(false)}
-              onMouseMove={(e) => isDraggingSlider && handleSliderMove(e.clientX)}
-              onTouchMove={(e) => handleSliderMove(e.touches[0].clientX)}
-              className="relative w-full h-[400px] sm:h-[520px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] select-none cursor-ew-resize bg-[#EEF0F4]"
-            >
-              {/* Checkerboard Pattern underneath */}
-              <div
-                className="absolute inset-0"
-                style={{
-                  background:
-                    activeBg.value === "transparent"
-                      ? "repeating-conic-gradient(#e2e8f0 0% 25%, #ffffff 0% 50%) 50% / 20px 20px"
-                      : activeBg.value,
-                }}
-              />
-
-              {/* AFTER Image (Result) */}
-              <img
-                src={resultImageUrl!}
-                alt="Cutout Result"
-                className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-              />
-
-              {/* BEFORE Image (Clipped Left Side) */}
-              {originalImageUrl && (
-                <div
-                  className="absolute inset-y-0 left-0 overflow-hidden bg-white/10"
-                  style={{ width: `${sliderPos}%` }}
-                >
-                  <img
-                    src={originalImageUrl}
-                    alt="Original"
-                    className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-                    style={{
-                      width: sliderContainerRef.current?.clientWidth || "100%",
-                      maxWidth: "none",
-                    }}
-                  />
-                  {/* Before Tag */}
-                  <span className="absolute top-4 left-4 bg-[#0B0B14] text-white text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border border-white">
-                    ORIGINAL
-                  </span>
-                </div>
-              )}
-
-              {/* After Tag */}
-              <span className="absolute top-4 right-4 bg-[#C8F751] text-[#0B0B14] text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14]">
-                BACKGROUND REMOVED
-              </span>
-
-              {/* Slider Handle Divider Line */}
-              <div
-                className="absolute inset-y-0 w-1 bg-[#0B0B14] pointer-events-none"
-                style={{ left: `${sliderPos}%` }}
-              >
-                <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-white border-2 border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] flex items-center justify-center pointer-events-none">
-                  <div className="flex gap-0.5">
-                    <div className="w-0.5 h-3 bg-[#0B0B14]" />
-                    <div className="w-0.5 h-3 bg-[#0B0B14]" />
-                  </div>
+                <div className="sm:w-auto px-5 py-4 bg-white text-[#0B0B14] font-mono font-bold text-xs rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center gap-2 whitespace-nowrap tabular-nums shrink-0">
+                  <Clock className="w-4 h-4 text-[#5B3DF5] stroke-[2.5]" />
+                  <span>Auto-deletes in {formatCountdown(secondsRemaining)}</span>
                 </div>
               </div>
             </div>
-
-            {/* Background Color & Gradient Customizer */}
-            <div className="bg-[#EEF0F4] p-5 rounded-2xl border-2 border-[#0B0B14] space-y-3">
-              <div className="flex items-center gap-2">
-                <Palette className="w-4 h-4 text-[#5B3DF5]" />
-                <span className="text-xs font-mono font-bold uppercase text-[#0B0B14]">
-                  Replace Background Backdrop:
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                {BG_COLORS.map((bg) => (
-                  <button
-                    key={bg.name}
-                    type="button"
-                    onClick={() => setActiveBg(bg)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer flex items-center gap-2 ${
-                      activeBg.name === bg.name
-                        ? "border-[#0B0B14] shadow-[2px_2px_0px_#0B0B14] bg-white text-[#0B0B14]"
-                        : "border-[#0B0B14]/40 bg-white/70 text-[#3B3D4D] hover:bg-white"
-                    }`}
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full border border-[#0B0B14]"
-                      style={{
-                        background:
-                          bg.value === "transparent"
-                            ? "repeating-conic-gradient(#cbd5e1 0% 25%, #ffffff 0% 50%) 50% / 6px 6px"
-                            : bg.value,
-                      }}
-                    />
-                    <span>{bg.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

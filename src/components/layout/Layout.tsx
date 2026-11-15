@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { Navbar } from "./Navbar";
 import { Footer } from "./Footer";
@@ -6,6 +7,15 @@ import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 export function Layout() {
   const location = useLocation();
   const shouldReduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      import("@/pages/BackgroundRemover")
+        .then((mod) => mod.preloadBackgroundService())
+        .catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#EEF0F4] text-[#0B0B14] font-sans antialiased selection:bg-[#C8F751] selection:text-[#0B0B14]">
