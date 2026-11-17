@@ -72,6 +72,18 @@ export function triggerDirectJobDownload(jobId: string, filename?: string): void
   }, 1000);
 }
 
+export class PrepareMediaError extends Error {
+  public statusCode?: number;
+  public isOffline: boolean;
+
+  constructor(message: string, opts: { statusCode?: number; isOffline?: boolean } = {}) {
+    super(message);
+    this.name = "PrepareMediaError";
+    this.statusCode = opts.statusCode;
+    this.isOffline = Boolean(opts.isOffline);
+  }
+}
+
 export async function prepareMedia(
   url: string,
   resolution: "420" | "720" | "1080" | "1440" | string = "1080",
@@ -79,7 +91,7 @@ export async function prepareMedia(
 ): Promise<PrepareResponse> {
   const cleanUrl = url.trim();
   if (!cleanUrl) {
-    throw new Error("Please enter a valid URL.");
+    throw new PrepareMediaError("Please enter a valid URL.", { statusCode: 400, isOffline: false });
   }
 
   const numericRes = resolution.replace(/[^0-9]/g, "") || "1080";
@@ -87,6 +99,8 @@ export async function prepareMedia(
   formData.append("url", cleanUrl);
   formData.append("resolution", numericRes);
   formData.append("type", type);
+
+  let directOfflineStatus: number | undefined;
 
   // 1. Direct call to https://api.xero-backnode1.de5.net/prepare
   try {
@@ -99,19 +113,55 @@ export async function prepareMedia(
       const data: PrepareResponse = await directRes.json();
       return data;
     }
-  } catch {
-    // If browser CORS or network fails, fallback to server proxy
+
+    if (directRes.status === 400 || directRes.status === 404 || directRes.status === 422) {
+      const errData = await directRes.json().catch(() => ({}));
+      throw new PrepareMediaError(
+        errData.detail || errData.error || "Unsupported link or video unavailable",
+        { statusCode: directRes.status, isOffline: false }
+      );
+    }
+
+    if (directRes.status === 502 || directRes.status === 503 || directRes.status === 504) {
+      directOfflineStatus = directRes.status;
+    }
+  } catch (err: any) {
+    if (err instanceof PrepareMediaError) {
+      throw err;
+    }
+    // Network error / CORS / ERR_NETWORK -> fallback to server proxy
   }
 
   // 2. Server proxy fallback
-  const proxyRes = await fetch("/api/prepare", {
-    method: "POST",
-    body: formData,
-  });
+  let proxyRes: Response;
+  try {
+    proxyRes = await fetch("/api/prepare", {
+      method: "POST",
+      body: formData,
+    });
+  } catch (err: any) {
+    throw new PrepareMediaError(err?.message || "Failed to fetch", {
+      statusCode: directOfflineStatus,
+      isOffline: true,
+    });
+  }
 
   if (!proxyRes.ok) {
     const errData = await proxyRes.json().catch(() => ({}));
-    throw new Error(errData.detail || errData.error || "Unsupported link or video unavailable");
+    const isOffline =
+      Boolean(errData?.isOffline) ||
+      proxyRes.status === 502 ||
+      proxyRes.status === 503 ||
+      proxyRes.status === 504 ||
+      directOfflineStatus !== undefined;
+
+    throw new PrepareMediaError(
+      errData.detail || errData.error || (isOffline ? "Servers Offline" : "Unsupported link or video unavailable"),
+      {
+        statusCode: proxyRes.status || directOfflineStatus,
+        isOffline,
+      }
+    );
   }
 
   const data: PrepareResponse = await proxyRes.json();

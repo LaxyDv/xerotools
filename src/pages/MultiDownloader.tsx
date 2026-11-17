@@ -17,10 +17,13 @@ import {
   ClipboardPaste,
   Clock,
   AlertCircle,
+  ServerCrash,
+  RefreshCw,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import {
   prepareMedia,
+  PrepareMediaError,
   extractYouTubeId,
   FASTAPI_BASE_URL,
   PrepareResponse,
@@ -112,6 +115,8 @@ export function MultiDownloader() {
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [isDirectImageFallback, setIsDirectImageFallback] = useState<boolean>(false);
   const [isSavingDownload, setIsSavingDownload] = useState<boolean>(false);
+  const [serverStatus, setServerStatus] = useState<"checking" | "online" | "offline">("checking");
+  const [isOfflineError, setIsOfflineError] = useState<boolean>(false);
 
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -119,6 +124,33 @@ export function MultiDownloader() {
   const cardRef = useRef<HTMLDivElement>(null);
 
   const isBusy = status === "fetching" || status === "downloading" || status === "merging";
+
+  // Check backend health on mount
+  const checkServerHealth = async () => {
+    setServerStatus("checking");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${FASTAPI_BASE_URL}/`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok || res.status < 500) {
+        setServerStatus("online");
+        setIsOfflineError(false);
+      } else {
+        setServerStatus("offline");
+      }
+    } catch {
+      clearTimeout(timeoutId);
+      setServerStatus("offline");
+    }
+  };
+
+  useEffect(() => {
+    checkServerHealth();
+  }, []);
 
   // Smart URL Detection via useEffect
   useEffect(() => {
@@ -272,6 +304,7 @@ export function MultiDownloader() {
     setJobId(null);
     activeJobIdRef.current = null;
     setErrorMessage(null);
+    setIsOfflineError(false);
     setShowPreviewMedia(false);
     setIsDirectImageFallback(false);
 
@@ -321,7 +354,36 @@ export function MultiDownloader() {
       setProgress(5);
       setStatus("downloading");
     } catch (err: any) {
-      // Allow direct image URLs to render and convert cleanly if yt-dlp backend rejects raw image files
+      const errMsg = String(err?.message || "");
+      const statusCode =
+        err instanceof PrepareMediaError ? err.statusCode : err?.statusCode;
+      const isNetworkOrOffline =
+        (err instanceof PrepareMediaError && err.isOffline) ||
+        err instanceof TypeError ||
+        err?.name === "AbortError" ||
+        statusCode === 502 ||
+        statusCode === 503 ||
+        statusCode === 504 ||
+        /failed to fetch|err_network|networkerror|network request failed|load failed|502|503|504|servers offline/i.test(
+          errMsg
+        );
+
+      // Scenario A: Backend is Offline (network error or 502/503/504)
+      if (isNetworkOrOffline) {
+        if (previewTimerRef.current) {
+          clearTimeout(previewTimerRef.current);
+          previewTimerRef.current = null;
+        }
+        setServerStatus("offline");
+        setIsOfflineError(true);
+        setStatus("error");
+        setErrorMessage(
+          "⚠️ All MultiDownloader Servers are currently Offline. Please try again after some hours."
+        );
+        return;
+      }
+
+      // Allow direct image URLs to render and convert cleanly if backend 4xx rejects raw image files
       if (
         currentDetected === "image" &&
         (/\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(trimmed) || trimmed.includes("i.redd.it"))
@@ -338,8 +400,14 @@ export function MultiDownloader() {
         clearTimeout(previewTimerRef.current);
         previewTimerRef.current = null;
       }
+      // Scenario B: Backend is Online, but Link is Bad (HTTP 400 / 404)
+      setIsOfflineError(false);
       setStatus("error");
-      setErrorMessage(err?.message || "Unsupported link or media unavailable.");
+      if (statusCode === 400 || statusCode === 404) {
+        setErrorMessage("Unsupported link or video unavailable. Retry Fetch.");
+      } else {
+        setErrorMessage(errMsg || "Unsupported link or video unavailable. Retry Fetch.");
+      }
     }
   };
 
@@ -448,6 +516,7 @@ export function MultiDownloader() {
     setMediaDuration("");
     setYoutubeVideoId(null);
     setErrorMessage(null);
+    setIsOfflineError(false);
     setIsDirectImageFallback(false);
     setIsSavingDownload(false);
   };
@@ -481,6 +550,22 @@ export function MultiDownloader() {
           <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
             <Badge>POWERED BY XQD</Badge>
           </div>
+          <div className="z-10">
+            {serverStatus === "online" ? (
+              <div className="inline-flex items-center px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] bg-emerald-100 text-emerald-950 font-black text-xs shadow-[3px_3px_0px_#0B0B14] whitespace-nowrap">
+                🟢 Servers Online
+              </div>
+            ) : serverStatus === "offline" ? (
+              <div className="inline-flex items-center px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] bg-red-100 text-red-950 font-black text-xs shadow-[3px_3px_0px_#0B0B14] whitespace-nowrap">
+                🔴 Servers Offline
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-[#0B0B14] bg-white text-[#3B3D4D] font-bold text-xs shadow-[3px_3px_0px_#0B0B14] whitespace-nowrap">
+                <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[2.5]" />
+                <span>Checking Servers...</span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Page Heading */}
@@ -496,7 +581,32 @@ export function MultiDownloader() {
           </p>
         </div>
 
-        {/* Main Neo-Brutalist Card */}
+        {/* Prominent Neo-Brutalist Offline Warning Card OR Download Form */}
+        {serverStatus === "offline" && !isOfflineError ? (
+          <div
+            ref={cardRef}
+            className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-8 sm:p-14 mb-12 max-w-2xl mx-auto text-center"
+          >
+            <div className="flex flex-col items-center space-y-6">
+              <div className="w-20 h-20 rounded-2xl bg-red-100 border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center">
+                <ServerCrash className="w-10 h-10 text-red-600 stroke-[2.5]" />
+              </div>
+
+              <p className="font-black text-xl sm:text-2xl text-[#0B0B14] leading-snug max-w-lg">
+                ⚠️ All MultiDownloader Servers are currently Offline. Please try again after some hours.
+              </p>
+
+              <button
+                type="button"
+                onClick={checkServerHealth}
+                className="px-6 py-3.5 rounded-2xl font-black text-sm border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all inline-flex items-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4 stroke-[2.5]" />
+                <span>Check Server Status</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div
           ref={cardRef}
           className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12"
@@ -705,17 +815,35 @@ export function MultiDownloader() {
 
             {/* Error State */}
             {status === "error" && errorMessage && (
-              <div className="p-4 bg-red-100 border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5 stroke-[2.5]" />
-                <div className="flex-1 space-y-2">
-                  <p className="text-sm font-black text-[#0B0B14]">{errorMessage}</p>
-                  <button
-                    type="button"
-                    onClick={handleFetch}
-                    className="px-3.5 py-1.5 bg-white text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer"
-                  >
-                    Retry Fetch
-                  </button>
+              <div className="p-5 bg-red-100 border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl flex items-start gap-3">
+                {isOfflineError ? (
+                  <ServerCrash className="w-6 h-6 text-red-600 shrink-0 mt-0.5 stroke-[2.5]" />
+                ) : (
+                  <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5 stroke-[2.5]" />
+                )}
+                <div className="flex-1 space-y-3">
+                  <p className="text-sm sm:text-base font-black text-[#0B0B14]">
+                    {errorMessage}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleFetch}
+                      className="px-3.5 py-1.5 bg-white text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer"
+                    >
+                      Retry Fetch
+                    </button>
+                    {isOfflineError && (
+                      <button
+                        type="button"
+                        onClick={checkServerHealth}
+                        className="px-3.5 py-1.5 bg-[#C8F751] text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 stroke-[2.5]" />
+                        <span>Check Server Status</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -934,6 +1062,7 @@ export function MultiDownloader() {
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

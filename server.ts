@@ -151,9 +151,17 @@ app.post("/api/prepare", upload.none(), async (req, res) => {
 
     res.json(response.data);
   } catch (err: any) {
-    const status = err.response?.status || 500;
-    const data = err.response?.data || { error: err.message };
-    res.status(status).json(data);
+    if (err.response) {
+      const status = err.response.status || 500;
+      const data = err.response.data || { error: err.message };
+      return res.status(status).json(data);
+    }
+    const isTimeout = err.code === "ECONNABORTED" || err.code === "ETIMEDOUT";
+    const status = isTimeout ? 504 : 502;
+    res.status(status).json({
+      error: err.message || "Backend server is unreachable",
+      isOffline: true,
+    });
   }
 });
 
