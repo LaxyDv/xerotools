@@ -6,7 +6,6 @@ import {
   Link,
   Video,
   Music,
-  Image,
   Download,
   Loader2,
   ArrowLeft,
@@ -26,8 +25,8 @@ import { extractYouTubeId, PrepareResponse } from "../services/api";
 const API_BASE = "https://api.xero-backnode1.de5.net";
 const FETCH_TIMEOUT_MS = 15000;
 
-type DetectedType = "youtube" | "video" | "image" | null;
-type JobState = "idle" | "fetching" | "downloading" | "merging" | "completed" | "error";
+type MediaTypeOption = "video" | "audio";
+type JobState = "idle" | "fetching" | "downloading" | "merging" | "ready" | "error";
 
 function generateErrorId(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -62,68 +61,24 @@ async function fetchWithTimeout(
   }
 }
 
-function detectUrlType(input: string): DetectedType {
-  const trimmed = input.trim().toLowerCase();
-  if (!trimmed) return null;
-
-  const looksLikeUrl =
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    (trimmed.includes(".") && trimmed.includes("/"));
-  if (!looksLikeUrl) return null;
-
-  if (
-    trimmed.includes("youtube.com") ||
-    trimmed.includes("youtu.be") ||
-    trimmed.includes("music.youtube.com")
-  ) {
-    return "youtube";
-  }
-
-  const isDirectImage = /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(trimmed);
-  const isImageHost =
-    trimmed.includes("i.redd.it") ||
-    trimmed.includes("reddit.com/gallery") ||
-    trimmed.includes("i.imgur.com") ||
-    trimmed.includes("pbs.twimg.com") ||
-    /instagram\.com\/p\//i.test(trimmed);
-
-  if (isDirectImage || isImageHost) {
-    return "image";
-  }
-
-  if (
-    trimmed.includes("instagram.com") ||
-    trimmed.includes("tiktok.com") ||
-    trimmed.includes("vimeo.com") ||
-    trimmed.includes("reddit.com") ||
-    trimmed.includes("v.redd.it") ||
-    trimmed.includes("twitter.com") ||
-    trimmed.includes("x.com") ||
-    trimmed.includes("facebook.com") ||
-    trimmed.includes("fb.watch")
-  ) {
-    return "video";
-  }
-
-  return "video";
-}
-
-function getPlatformLabel(input: string, type: DetectedType): string {
+function getPlatformLabel(input: string): string {
   const lower = input.toLowerCase();
-  if (type === "youtube") return "YouTube";
+  if (lower.includes("youtube.com") || lower.includes("youtu.be")) return "YouTube";
   if (lower.includes("tiktok.com")) return "TikTok";
   if (lower.includes("instagram.com")) return "Instagram";
   if (lower.includes("reddit.com") || lower.includes("redd.it")) return "Reddit";
   if (lower.includes("vimeo.com")) return "Vimeo";
   if (lower.includes("twitter.com") || lower.includes("x.com")) return "X / Twitter";
   if (lower.includes("facebook.com") || lower.includes("fb.watch")) return "Facebook";
-  if (type === "image") return "Image Post";
-  return "Web Video";
+  return "Web Media";
 }
 
 function isDirectVideoFile(input: string): boolean {
   return /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(input.trim());
+}
+
+function isDirectAudioFile(input: string): boolean {
+  return /\.(mp3|m4a|opus|wav|ogg)(\?|#|$)/i.test(input.trim());
 }
 
 function extractFilenameFromHeader(disposition: string | null): string | null {
@@ -143,21 +98,21 @@ function extractFilenameFromHeader(disposition: string | null): string | null {
   return null;
 }
 
-function buildSafeFilename(
-  title: string,
-  format: string,
+function buildDownloadFilename(
   headerDisposition: string | null,
+  statusFilename: string | null,
+  title: string,
+  mediaType: MediaTypeOption,
   fallbackId: string
 ): string {
   const fromHeader = extractFilenameFromHeader(headerDisposition);
   if (fromHeader) return fromHeader;
 
-  const ext = format.toLowerCase() === "mp3"
-    ? "mp3"
-    : ["png", "jpg", "jpeg"].includes(format.toLowerCase())
-    ? format.toLowerCase()
-    : "mp4";
+  if (statusFilename && statusFilename.trim()) {
+    return statusFilename.trim();
+  }
 
+  const ext = mediaType === "audio" ? "mp3" : "mp4";
   const cleanBase = (title || `xerotools-${fallbackId}`)
     .replace(/[<>:"/\\|?*\x00-\x1F]/g, "")
     .replace(/\s+/g, " ")
@@ -169,9 +124,7 @@ function buildSafeFilename(
 
 export function MultiDownloader() {
   const [url, setUrl] = useState<string>("");
-  const [detectedType, setDetectedType] = useState<DetectedType>(null);
-  const [selectedFormat, setSelectedFormat] = useState<string>("MP4");
-  const [selectedQuality, setSelectedQuality] = useState<string>("720p");
+  const [selectedType, setSelectedType] = useState<MediaTypeOption>("video");
   const [jobId, setJobId] = useState<string | null>(null);
   const [progress, setProgress] = useState<number>(0);
   const [status, setStatus] = useState<JobState>("idle");
@@ -181,10 +134,10 @@ export function MultiDownloader() {
   const [mediaTitle, setMediaTitle] = useState<string>("");
   const [mediaUploader, setMediaUploader] = useState<string>("");
   const [mediaDuration, setMediaDuration] = useState<string>("");
+  const [backendFilename, setBackendFilename] = useState<string | null>(null);
   const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [isSavingDownload, setIsSavingDownload] = useState<boolean>(false);
-  const [downloadRetryMessage, setDownloadRetryMessage] = useState<string | null>(null);
 
   const [serverStatus, setServerStatus] = useState<"checking" | "online" | "offline">("checking");
   const [showFriendlyError, setShowFriendlyError] = useState<boolean>(false);
@@ -216,7 +169,6 @@ export function MultiDownloader() {
     clearTimers();
     activeJobIdRef.current = null;
     setIsSavingDownload(false);
-    setDownloadRetryMessage(null);
     setStatus("error");
     setErrorId(generateErrorId());
     setShowFriendlyError(true);
@@ -240,30 +192,6 @@ export function MultiDownloader() {
   useEffect(() => {
     checkServerHealth();
   }, []);
-
-  // Smart URL Detection via useEffect
-  useEffect(() => {
-    const detected = detectUrlType(url);
-    setDetectedType(detected);
-
-    if (detected === "youtube") {
-      setSelectedFormat((prev) => (prev === "MP3" ? "MP3" : "MP4"));
-      setSelectedQuality((prev) => {
-        if (["420p", "720p", "1080p", "320kbps", "120kbps"].includes(prev)) {
-          return prev;
-        }
-        return "720p";
-      });
-    } else if (detected === "video") {
-      setSelectedFormat((prev) => (prev === "MP3" ? "MP3" : "MP4"));
-      setSelectedQuality("720p");
-    } else if (detected === "image") {
-      setSelectedFormat((prev) =>
-        ["PNG", "JPG", "JPEG"].includes(prev) ? prev : "PNG"
-      );
-      setSelectedQuality("Original");
-    }
-  }, [url]);
 
   // Cleanup timers on unmount
   useEffect(() => {
@@ -308,18 +236,22 @@ export function MultiDownloader() {
           throw new Error("Invalid status response");
         }
 
+        if (typeof data.filename === "string" && data.filename.trim()) {
+          setBackendFilename(data.filename.trim());
+        }
+
         const rawStatus = String(data.status || "").toLowerCase();
         const rawPercent =
           typeof data.percent === "number" ? Math.round(data.percent) : 0;
 
         if (rawStatus === "failed" || rawStatus === "error") {
-          throw new Error("Backend processing failed");
+          throw new Error("Processing failed");
         }
 
-        // ONLY mark 100% complete when backend confirms completion (never on percent >= 100 alone)
-        if (rawStatus === "completed" || rawStatus === "ready") {
+        // ONLY show "Download Ready" at 100% when backend status == "ready"
+        if (rawStatus === "ready") {
           setProgress(100);
-          setStatus("completed");
+          setStatus("ready");
           if (pollIntervalRef.current) {
             clearInterval(pollIntervalRef.current);
             pollIntervalRef.current = null;
@@ -327,16 +259,16 @@ export function MultiDownloader() {
           return;
         }
 
-        // Merging lock: hold bar at 95% until backend status is completed
-        if (rawStatus === "merging" || rawStatus === "processing" || rawPercent >= 95) {
+        // Merging lock: hold at 99% until backend status == "ready"
+        if (rawStatus === "merging" || rawStatus === "processing" || rawPercent >= 99) {
           setStatus("merging");
-          setProgress(95);
+          setProgress(99);
           return;
         }
 
-        // Active download: keep under 95% while downloading
+        // Active download: keep under 99% while downloading
         setStatus("downloading");
-        setProgress(Math.min(94, Math.max(0, rawPercent)));
+        setProgress(Math.min(98, Math.max(0, rawPercent)));
       } catch {
         if (!isMounted || activeJobIdRef.current !== targetJobId) {
           return;
@@ -357,30 +289,17 @@ export function MultiDownloader() {
     };
   }, [jobId, status]);
 
-  const handleSelectFormat = (format: string) => {
-    setSelectedFormat(format);
-    if (detectedType === "youtube") {
-      if (format === "MP4" && !["420p", "720p", "1080p"].includes(selectedQuality)) {
-        setSelectedQuality("720p");
-      } else if (format === "MP3" && !["320kbps", "120kbps"].includes(selectedQuality)) {
-        setSelectedQuality("320kbps");
-      }
-    }
-  };
-
   const handleFetch = async () => {
     const trimmed = url.trim();
     if (!trimmed) return;
 
     clearTimers();
 
-    const currentDetected = detectUrlType(trimmed) || "video";
-    setDetectedType(currentDetected);
     setShowFriendlyError(false);
-    setDownloadRetryMessage(null);
     setStatus("fetching");
     setProgress(0);
     setJobId(null);
+    setBackendFilename(null);
     activeJobIdRef.current = null;
     setShowPreviewMedia(false);
 
@@ -390,32 +309,19 @@ export function MultiDownloader() {
     // Immediately show thumbnail preview
     if (ytId) {
       setThumbnailUrl(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
-    } else if (currentDetected === "image" && /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(trimmed)) {
-      setThumbnailUrl(trimmed);
     } else {
       setThumbnailUrl(null);
     }
 
-    // Exactly 1.5 seconds later, transition preview box to playable media player / image view
+    // Exactly 1.5 seconds later, swap thumbnail for playable preview
     previewTimerRef.current = setTimeout(() => {
       setShowPreviewMedia(true);
     }, 1500);
 
     try {
-      const apiType: "video" | "audio" = selectedFormat === "MP3" ? "audio" : "video";
-      let resolutionArg = "720";
-      if (selectedFormat === "MP4") {
-        resolutionArg = selectedQuality.replace(/[^0-9]/g, "") || "720";
-      } else if (selectedFormat === "MP3") {
-        resolutionArg = selectedQuality.replace(/[^0-9]/g, "") || "320";
-      } else {
-        resolutionArg = "1080";
-      }
-
       const formData = new FormData();
       formData.append("url", trimmed);
-      formData.append("resolution", resolutionArg.replace(/[^0-9]/g, "") || "720");
-      formData.append("type", apiType);
+      formData.append("type", selectedType);
 
       const response = await fetchWithTimeout(
         `${API_BASE}/prepare`,
@@ -455,12 +361,11 @@ export function MultiDownloader() {
     }
   };
 
-  // Fetch file as Blob with 408 & error retry loop (wait 3s, up to 5 attempts) — NEVER navigate to backend URL directly
+  // Fetch file as Blob with silent 408 retry loop (every 3s up to 5 times) — NEVER navigate to backend URL
   const handleDownload = async () => {
-    if (status !== "completed" || !jobId || isSavingDownload) return;
+    if (status !== "ready" || !jobId || isSavingDownload) return;
 
     setIsSavingDownload(true);
-    setDownloadRetryMessage(null);
 
     let attempts = 0;
     const maxAttempts = 5;
@@ -474,30 +379,26 @@ export function MultiDownloader() {
         );
 
         if (response.status === 408) {
-          // Backend says "still merging" - wait 3 seconds and retry
           attempts++;
-          console.log(`⏳ Backend still merging... Retry ${attempts}/${maxAttempts}`);
           if (attempts >= maxAttempts) {
             triggerFriendlyError();
             return;
           }
-          setDownloadRetryMessage(
-            `Still merging audio & video... Retry ${attempts}/${maxAttempts}`
-          );
           await new Promise((resolve) => setTimeout(resolve, 3000));
           continue;
         }
 
         if (response.ok) {
-          setDownloadRetryMessage("Downloading file...");
           const blob = await response.blob();
           const objectUrl = window.URL.createObjectURL(blob);
-          const filename = buildSafeFilename(
-            mediaTitle,
-            selectedFormat,
+          const filename = buildDownloadFilename(
             response.headers.get("content-disposition"),
+            backendFilename,
+            mediaTitle,
+            selectedType,
             jobId
           );
+
           const a = document.createElement("a");
           a.style.display = "none";
           a.href = objectUrl;
@@ -507,20 +408,16 @@ export function MultiDownloader() {
           window.URL.revokeObjectURL(objectUrl);
           document.body.removeChild(a);
           setIsSavingDownload(false);
-          setDownloadRetryMessage(null);
           return;
         }
 
-        throw new Error(`Download failed: ${response.statusText || response.status}`);
+        throw new Error(`HTTP ${response.status}`);
       } catch {
         attempts++;
         if (attempts >= maxAttempts) {
           triggerFriendlyError();
           return;
         }
-        setDownloadRetryMessage(
-          `Retrying download... (${attempts}/${maxAttempts})`
-        );
         await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     }
@@ -546,8 +443,8 @@ export function MultiDownloader() {
     clearTimers();
     activeJobIdRef.current = null;
     setShowFriendlyError(false);
-    setDownloadRetryMessage(null);
     setJobId(null);
+    setBackendFilename(null);
     setProgress(0);
     setStatus("idle");
     setThumbnailUrl(null);
@@ -563,12 +460,10 @@ export function MultiDownloader() {
     clearTimers();
     activeJobIdRef.current = null;
     setUrl("");
-    setDetectedType(null);
-    setSelectedFormat("MP4");
-    setSelectedQuality("720p");
+    setSelectedType("video");
     setShowFriendlyError(false);
-    setDownloadRetryMessage(null);
     setJobId(null);
+    setBackendFilename(null);
     setProgress(0);
     setStatus("idle");
     setThumbnailUrl(null);
@@ -580,15 +475,27 @@ export function MultiDownloader() {
     setIsSavingDownload(false);
   };
 
-  const platformLabel = getPlatformLabel(url, detectedType);
+  const platformLabel = getPlatformLabel(url);
   const showPreviewBox =
     !showFriendlyError &&
     (status === "fetching" ||
       status === "downloading" ||
       status === "merging" ||
-      status === "completed");
+      status === "ready");
 
-  const directPlayableVideoSrc = isDirectVideoFile(url) ? url.trim() : undefined;
+  const playableVideoSrc =
+    status === "ready" && jobId && selectedType === "video"
+      ? `${API_BASE}/download/${jobId}`
+      : isDirectVideoFile(url)
+      ? url.trim()
+      : undefined;
+
+  const playableAudioSrc =
+    status === "ready" && jobId && selectedType === "audio"
+      ? `${API_BASE}/download/${jobId}`
+      : isDirectAudioFile(url)
+      ? url.trim()
+      : undefined;
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-[#0B0B14]">
@@ -632,7 +539,7 @@ export function MultiDownloader() {
             </span>
           </h1>
           <p className="text-base sm:text-xl text-[#3B3D4D] font-medium leading-relaxed">
-            Paste any YouTube, Instagram, TikTok, Vimeo, or Reddit link for smart format detection and verified audio-video merge.
+            Paste any YouTube, Instagram, TikTok, Vimeo, or Reddit link for instant Video or Audio downloads.
           </p>
         </div>
 
@@ -738,153 +645,35 @@ export function MultiDownloader() {
                 </div>
               </div>
 
-              {/* Smart URL Detection Dynamic Format & Quality Controls */}
-              {detectedType && (
-                <div className="p-5 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-4">
-                  <div className="flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
-                    <span className="flex items-center gap-2">
-                      {detectedType === "image" ? (
-                        <Image className="w-4 h-4 stroke-[2.5]" />
-                      ) : selectedFormat === "MP3" ? (
-                        <Music className="w-4 h-4 stroke-[2.5]" />
-                      ) : (
-                        <Video className="w-4 h-4 stroke-[2.5]" />
-                      )}
-                      <span>Detected: {platformLabel}</span>
-                    </span>
-                    <span className="text-[#3B3D4D]">
-                      {selectedFormat}
-                      {detectedType === "youtube" ? ` / ${selectedQuality}` : ""}
-                    </span>
-                  </div>
-
-                  {/* YouTube Options */}
-                  {detectedType === "youtube" && (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-3">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleSelectFormat("MP4")}
-                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                            selectedFormat === "MP4"
-                              ? "bg-[#C8F751] text-[#0B0B14]"
-                              : "bg-white text-[#0B0B14]"
-                          }`}
-                        >
-                          <Video className="w-4 h-4 stroke-[2.5]" />
-                          <span>MP4 (Video)</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleSelectFormat("MP3")}
-                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                            selectedFormat === "MP3"
-                              ? "bg-[#C8F751] text-[#0B0B14]"
-                              : "bg-white text-[#0B0B14]"
-                          }`}
-                        >
-                          <Music className="w-4 h-4 stroke-[2.5]" />
-                          <span>MP3 (Audio)</span>
-                        </button>
-                      </div>
-
-                      {selectedFormat === "MP4" ? (
-                        <div className="grid grid-cols-3 gap-2.5">
-                          {["420p", "720p", "1080p"].map((q) => (
-                            <button
-                              key={q}
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => setSelectedQuality(q)}
-                              className={`py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer disabled:opacity-60 ${
-                                selectedQuality === q
-                                  ? "bg-[#0B0B14] text-[#C8F751]"
-                                  : "bg-white text-[#0B0B14]"
-                              }`}
-                            >
-                              {q}
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2.5">
-                          {["320kbps", "120kbps"].map((q) => (
-                            <button
-                              key={q}
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => setSelectedQuality(q)}
-                              className={`py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer disabled:opacity-60 ${
-                                selectedQuality === q
-                                  ? "bg-[#0B0B14] text-[#C8F751]"
-                                  : "bg-white text-[#0B0B14]"
-                              }`}
-                            >
-                              {q}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Other Video Platform Options */}
-                  {detectedType === "video" && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleSelectFormat("MP4")}
-                        className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                          selectedFormat === "MP4"
-                            ? "bg-[#C8F751] text-[#0B0B14]"
-                            : "bg-white text-[#0B0B14]"
-                        }`}
-                      >
-                        <Video className="w-4 h-4 stroke-[2.5]" />
-                        <span>MP4</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleSelectFormat("MP3")}
-                        className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                          selectedFormat === "MP3"
-                            ? "bg-[#C8F751] text-[#0B0B14]"
-                            : "bg-white text-[#0B0B14]"
-                        }`}
-                      >
-                        <Music className="w-4 h-4 stroke-[2.5]" />
-                        <span>MP3</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Image / Post Link Options */}
-                  {detectedType === "image" && (
-                    <div className="grid grid-cols-3 gap-3">
-                      {["PNG", "JPG", "JPEG"].map((fmt) => (
-                        <button
-                          key={fmt}
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleSelectFormat(fmt)}
-                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                            selectedFormat === fmt
-                              ? "bg-[#C8F751] text-[#0B0B14]"
-                              : "bg-white text-[#0B0B14]"
-                          }`}
-                        >
-                          <Image className="w-4 h-4 stroke-[2.5]" />
-                          <span>{fmt}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* Simple Two-Button Toggle: Video / Audio (Default = Video) */}
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setSelectedType("video")}
+                  className={`py-3.5 px-4 rounded-2xl font-black text-base border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
+                    selectedType === "video"
+                      ? "bg-[#C8F751] text-[#0B0B14]"
+                      : "bg-white text-[#0B0B14]"
+                  }`}
+                >
+                  <Video className="w-5 h-5 stroke-[2.5]" />
+                  <span>Video</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setSelectedType("audio")}
+                  className={`py-3.5 px-4 rounded-2xl font-black text-base border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
+                    selectedType === "audio"
+                      ? "bg-[#C8F751] text-[#0B0B14]"
+                      : "bg-white text-[#0B0B14]"
+                  }`}
+                >
+                  <Music className="w-5 h-5 stroke-[2.5]" />
+                  <span>Audio</span>
+                </button>
+              </div>
 
               {/* Big Lime Fetch Button */}
               {status === "idle" && url.trim() && (
@@ -898,7 +687,7 @@ export function MultiDownloader() {
                 </button>
               )}
 
-              {/* Live Preview Box (Thumbnail immediately -> Video/Image after exactly 1.5s) */}
+              {/* Live Preview Box (Thumbnail immediately -> Video/Audio player after exactly 1.5s) */}
               {showPreviewBox && (
                 <div className="space-y-5">
                   <div className="relative w-full h-[300px] sm:h-[420px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#0B0B14] flex items-center justify-center">
@@ -928,24 +717,54 @@ export function MultiDownloader() {
                           <span className="text-[#C8F751]">Starting live player...</span>
                         </div>
                       </div>
-                    ) : detectedType === "image" ? (
-                      /* Image Post Preview Stage */
-                      <div className="relative w-full h-full flex items-center justify-center bg-[#F8F9FA] p-3">
-                        {thumbnailUrl ? (
+                    ) : selectedType === "audio" ? (
+                      /* Playable Audio Player Stage */
+                      <div className="relative w-full h-full flex flex-col items-center justify-center bg-[#0B0B14] p-6">
+                        {thumbnailUrl && (
                           <img
                             src={thumbnailUrl}
-                            alt={mediaTitle || "Image preview"}
-                            className="w-full h-full object-contain"
+                            alt={mediaTitle || "Audio artwork"}
+                            className="absolute inset-0 w-full h-full object-cover opacity-30 blur-xs pointer-events-none"
                           />
-                        ) : (
-                          <div className="flex flex-col items-center justify-center text-[#0B0B14] gap-2">
-                            <Image className="w-10 h-10 stroke-[2.5]" />
-                            <span className="text-sm font-black">Image Preview Ready</span>
-                          </div>
                         )}
+                        <div className="relative z-10 w-full max-w-md bg-white rounded-2xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] p-5 space-y-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-12 h-12 rounded-xl bg-[#C8F751] border-2 border-[#0B0B14] flex items-center justify-center shrink-0">
+                              <Music className="w-6 h-6 text-[#0B0B14] stroke-[2.5]" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-black text-[#0B0B14] truncate">
+                                {mediaTitle || "Audio Stream"}
+                              </p>
+                              <p className="text-xs font-mono font-bold text-[#3B3D4D]">
+                                {status === "ready" ? "Audio Preview Ready" : "Preparing Audio Stream..."}
+                              </p>
+                            </div>
+                          </div>
+                          <audio
+                            key={playableAudioSrc || "audio-pending"}
+                            src={playableAudioSrc}
+                            controls
+                            autoPlay={Boolean(playableAudioSrc)}
+                            className="w-full"
+                          />
+                        </div>
                       </div>
-                    ) : detectedType === "youtube" && youtubeVideoId ? (
-                      /* Playable Video Preview Stage for YouTube */
+                    ) : playableVideoSrc ? (
+                      /* Playable HTML5 <video> Player Stage */
+                      <div className="relative w-full h-full bg-black flex items-center justify-center">
+                        <video
+                          key={playableVideoSrc}
+                          src={playableVideoSrc}
+                          poster={thumbnailUrl || undefined}
+                          controls
+                          autoPlay
+                          playsInline
+                          className="w-full h-full object-contain bg-black"
+                        />
+                      </div>
+                    ) : youtubeVideoId ? (
+                      /* Playable Video Preview while YouTube downloads */
                       <div className="relative w-full h-full bg-black">
                         <iframe
                           width="100%"
@@ -958,23 +777,18 @@ export function MultiDownloader() {
                         />
                       </div>
                     ) : (
-                      /* Playable HTML5 <video> Player Stage */
+                      /* Playable HTML5 <video> fallback container */
                       <div className="relative w-full h-full bg-black flex items-center justify-center">
                         <video
-                          key={directPlayableVideoSrc || "poster-video"}
-                          src={directPlayableVideoSrc}
                           poster={thumbnailUrl || undefined}
                           controls
-                          autoPlay={Boolean(directPlayableVideoSrc)}
                           playsInline
                           className="w-full h-full object-contain bg-black"
                         />
-                        {!directPlayableVideoSrc && thumbnailUrl && (
+                        {thumbnailUrl && (
                           <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between px-3 py-2 bg-black/80 text-white text-xs font-mono font-bold rounded-xl border border-white/20 pointer-events-none">
-                            <span>{platformLabel} Stream</span>
-                            <span className="text-[#C8F751]">
-                              {status === "completed" ? "Ready to download" : "Preparing media..."}
-                            </span>
+                            <span>{platformLabel}</span>
+                            <span className="text-[#C8F751]">Preparing video stream...</span>
                           </div>
                         )}
                       </div>
@@ -990,10 +804,7 @@ export function MultiDownloader() {
                       <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-[#3B3D4D]">
                         <span>{platformLabel}</span>
                         <span aria-hidden="true">·</span>
-                        <span>
-                          {selectedFormat}
-                          {detectedType === "youtube" ? ` (${selectedQuality})` : ""}
-                        </span>
+                        <span>{selectedType === "audio" ? "Audio" : "Video"}</span>
                         {mediaUploader && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -1013,8 +824,8 @@ export function MultiDownloader() {
                     </div>
                   )}
 
-                  {/* Progress Bar & "Silent Video" Bug Fix */}
-                  {status !== "completed" ? (
+                  {/* Progress Bar & Status Polling */}
+                  {status !== "ready" ? (
                     <div className="p-5 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
@@ -1023,12 +834,12 @@ export function MultiDownloader() {
                             {status === "fetching"
                               ? "Preparing download stream..."
                               : status === "merging"
-                              ? "Merging audio and video... 95%"
+                              ? "Merging... 99%"
                               : `Downloading... ${progress}%`}
                           </span>
                         </div>
                         <span className="text-xs font-mono font-bold text-[#3B3D4D] tabular-nums">
-                          {status === "merging" ? "95%" : `${progress}%`}
+                          {status === "merging" ? "99%" : `${progress}%`}
                         </span>
                       </div>
 
@@ -1038,20 +849,20 @@ export function MultiDownloader() {
                             status === "merging" ? "bg-[#FF7A3D]" : "bg-[#C8F751]"
                           }`}
                           style={{
-                            width: `${status === "merging" ? 95 : Math.min(94, progress)}%`,
+                            width: `${status === "merging" ? 99 : Math.min(98, progress)}%`,
                           }}
                         />
                       </div>
                     </div>
                   ) : (
-                    /* Completed State: 100%, Green Checkmark, Big Lime Download Ready Button (Blob Download) */
+                    /* Ready State: 100%, Green Checkmark, Big Lime Download Ready Button (Blob Download) */
                     <div className="space-y-4">
                       <div className="p-4 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-2.5">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2.5">
                             <CheckCircle2 className="w-5 h-5 text-emerald-600 stroke-[2.5]" />
                             <span className="text-sm sm:text-base font-black text-[#0B0B14]">
-                              Audio and video verified
+                              File ready to download
                             </span>
                           </div>
                           <span className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
@@ -1075,9 +886,7 @@ export function MultiDownloader() {
                         {isSavingDownload ? (
                           <>
                             <Loader2 className="w-6 h-6 animate-spin stroke-[2.5]" />
-                            <span>
-                              {downloadRetryMessage || "Preparing File Download..."}
-                            </span>
+                            <span>Downloading File...</span>
                           </>
                         ) : (
                           <>
