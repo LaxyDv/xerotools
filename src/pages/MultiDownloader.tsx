@@ -81,47 +81,6 @@ function isDirectAudioFile(input: string): boolean {
   return /\.(mp3|m4a|opus|wav|ogg)(\?|#|$)/i.test(input.trim());
 }
 
-function extractFilenameFromHeader(disposition: string | null): string | null {
-  if (!disposition) return null;
-  const utf8Match = disposition.match(/filename\*=utf-8''([^;]+)/i);
-  if (utf8Match && utf8Match[1]) {
-    try {
-      return decodeURIComponent(utf8Match[1]).trim();
-    } catch {
-      return utf8Match[1].trim();
-    }
-  }
-  const plainMatch = disposition.match(/filename=["']?([^"';]+)["']?/i);
-  if (plainMatch && plainMatch[1]) {
-    return plainMatch[1].trim();
-  }
-  return null;
-}
-
-function buildDownloadFilename(
-  headerDisposition: string | null,
-  statusFilename: string | null,
-  title: string,
-  mediaType: MediaTypeOption,
-  fallbackId: string
-): string {
-  const fromHeader = extractFilenameFromHeader(headerDisposition);
-  if (fromHeader) return fromHeader;
-
-  if (statusFilename && statusFilename.trim()) {
-    return statusFilename.trim();
-  }
-
-  const ext = mediaType === "audio" ? "mp3" : "mp4";
-  const cleanBase = (title || `xerotools-${fallbackId}`)
-    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 64);
-
-  return `${cleanBase || `xerotools-${fallbackId}`}.${ext}`;
-}
-
 export function MultiDownloader() {
   const [url, setUrl] = useState<string>("");
   const [selectedType, setSelectedType] = useState<MediaTypeOption>("video");
@@ -137,7 +96,6 @@ export function MultiDownloader() {
   const [backendFilename, setBackendFilename] = useState<string | null>(null);
   const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
-  const [isSavingDownload, setIsSavingDownload] = useState<boolean>(false);
 
   const [serverStatus, setServerStatus] = useState<"checking" | "online" | "offline">("checking");
   const [showFriendlyError, setShowFriendlyError] = useState<boolean>(false);
@@ -151,8 +109,7 @@ export function MultiDownloader() {
   const isBusy =
     status === "fetching" ||
     status === "downloading" ||
-    status === "merging" ||
-    isSavingDownload;
+    status === "merging";
 
   const clearTimers = () => {
     if (pollIntervalRef.current) {
@@ -168,7 +125,6 @@ export function MultiDownloader() {
   const triggerFriendlyError = () => {
     clearTimers();
     activeJobIdRef.current = null;
-    setIsSavingDownload(false);
     setStatus("error");
     setErrorId(generateErrorId());
     setShowFriendlyError(true);
@@ -361,72 +317,32 @@ export function MultiDownloader() {
     }
   };
 
-  // Fetch file as Blob with silent 408 retry loop (every 3s up to 5 times) — NEVER navigate to backend URL
-  const handleDownload = async () => {
-    if (status !== "ready" || !jobId || isSavingDownload) return;
-
-    setIsSavingDownload(true);
-
-    let attempts = 0;
-    const maxAttempts = 5;
-
-    while (attempts < maxAttempts) {
-      try {
-        const response = await fetchWithTimeout(
-          `${API_BASE}/download/${jobId}`,
-          { method: "GET" },
-          FETCH_TIMEOUT_MS
-        );
-
-        if (response.status === 408) {
-          attempts++;
-          if (attempts >= maxAttempts) {
-            triggerFriendlyError();
-            return;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 3000));
-          continue;
-        }
-
-        if (response.ok) {
-          const blob = await response.blob();
-          const objectUrl = window.URL.createObjectURL(blob);
-          const filename = buildDownloadFilename(
-            response.headers.get("content-disposition"),
-            backendFilename,
-            mediaTitle,
-            selectedType,
-            jobId
-          );
-
-          const a = document.createElement("a");
-          a.style.display = "none";
-          a.href = objectUrl;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          window.URL.revokeObjectURL(objectUrl);
-          document.body.removeChild(a);
-          setIsSavingDownload(false);
-          return;
-        }
-
-        throw new Error(`HTTP ${response.status}`);
-      } catch {
-        attempts++;
-        if (attempts >= maxAttempts) {
-          triggerFriendlyError();
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-      }
+  const handleTypeSelect = (type: MediaTypeOption) => {
+    if (isBusy) return;
+    setSelectedType(type);
+    if (status === "ready") {
+      clearTimers();
+      activeJobIdRef.current = null;
+      setJobId(null);
+      setBackendFilename(null);
+      setProgress(0);
+      setStatus("idle");
+      setShowPreviewMedia(false);
     }
   };
 
   const handlePasteClipboard = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) setUrl(text.trim());
+      if (text) {
+        setUrl(text.trim());
+        if (status === "ready") {
+          setStatus("idle");
+          setJobId(null);
+          setBackendFilename(null);
+          setProgress(0);
+        }
+      }
     } catch {
       // Clipboard access denied
     }
@@ -453,7 +369,6 @@ export function MultiDownloader() {
     setMediaUploader("");
     setMediaDuration("");
     setYoutubeVideoId(null);
-    setIsSavingDownload(false);
   };
 
   const handleReset = () => {
@@ -472,7 +387,6 @@ export function MultiDownloader() {
     setMediaUploader("");
     setMediaDuration("");
     setYoutubeVideoId(null);
-    setIsSavingDownload(false);
   };
 
   const platformLabel = getPlatformLabel(url);
@@ -628,7 +542,15 @@ export function MultiDownloader() {
                   <input
                     type="url"
                     value={url}
-                    onChange={(e) => setUrl(e.target.value)}
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      if (status === "ready") {
+                        setStatus("idle");
+                        setJobId(null);
+                        setBackendFilename(null);
+                        setProgress(0);
+                      }
+                    }}
                     disabled={isBusy}
                     placeholder="Paste YouTube, Instagram, TikTok, Vimeo, or Reddit URL..."
                     className="block w-full pl-12 pr-20 py-4 bg-[#F8F9FA] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl text-[#0B0B14] font-bold text-sm sm:text-base placeholder-[#3B3D4D]/60 focus:bg-white focus:outline-none transition-all disabled:opacity-60"
@@ -650,7 +572,7 @@ export function MultiDownloader() {
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={() => setSelectedType("video")}
+                  onClick={() => handleTypeSelect("video")}
                   className={`py-3.5 px-4 rounded-2xl font-black text-base border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
                     selectedType === "video"
                       ? "bg-[#C8F751] text-[#0B0B14]"
@@ -663,7 +585,7 @@ export function MultiDownloader() {
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={() => setSelectedType("audio")}
+                  onClick={() => handleTypeSelect("audio")}
                   className={`py-3.5 px-4 rounded-2xl font-black text-base border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
                     selectedType === "audio"
                       ? "bg-[#C8F751] text-[#0B0B14]"
@@ -855,7 +777,7 @@ export function MultiDownloader() {
                       </div>
                     </div>
                   ) : (
-                    /* Ready State: 100%, Green Checkmark, Big Lime Download Ready Button (Blob Download) */
+                    /* Ready State: 100%, Green Checkmark, Native Browser Download Link */
                     <div className="space-y-4">
                       <div className="p-4 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-2.5">
                         <div className="flex items-center justify-between">
@@ -877,24 +799,16 @@ export function MultiDownloader() {
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={isSavingDownload}
-                        onClick={handleDownload}
-                        className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-70"
-                      >
-                        {isSavingDownload ? (
-                          <>
-                            <Loader2 className="w-6 h-6 animate-spin stroke-[2.5]" />
-                            <span>Downloading File...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Download className="w-6 h-6 stroke-[2.5]" />
-                            <span>Download Ready</span>
-                          </>
-                        )}
-                      </button>
+                      {status === "ready" && jobId && (
+                        <a
+                          href={`${API_BASE}/download/${jobId}`}
+                          download={backendFilename || ""}
+                          className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                        >
+                          <Download className="w-6 h-6 stroke-[2.5]" />
+                          <span>Download Ready</span>
+                        </a>
+                      )}
                     </div>
                   )}
 
