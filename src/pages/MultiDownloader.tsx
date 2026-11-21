@@ -16,21 +16,51 @@ import {
   RotateCcw,
   ClipboardPaste,
   Clock,
-  AlertCircle,
+  AlertTriangle,
   ServerCrash,
   RefreshCw,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
-import {
-  prepareMedia,
-  PrepareMediaError,
-  extractYouTubeId,
-  FASTAPI_BASE_URL,
-  PrepareResponse,
-} from "../services/api";
+import { extractYouTubeId, PrepareResponse } from "../services/api";
+
+const API_BASE = "https://api.xero-backnode1.de5.net";
+const FETCH_TIMEOUT_MS = 15000;
 
 type DetectedType = "youtube" | "video" | "image" | null;
 type JobState = "idle" | "fetching" | "downloading" | "merging" | "completed" | "error";
+
+function generateErrorId(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let result = "";
+  for (let i = 0; i < 6; i++) {
+    result += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return result;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs: number = FETCH_TIMEOUT_MS,
+  abortAfterHeaders: boolean = true
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+    if (abortAfterHeaders) {
+      clearTimeout(timeoutId);
+    }
+    return response;
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
+  }
+}
 
 function detectUrlType(input: string): DetectedType {
   const trimmed = input.trim().toLowerCase();
@@ -39,7 +69,7 @@ function detectUrlType(input: string): DetectedType {
   const looksLikeUrl =
     trimmed.startsWith("http://") ||
     trimmed.startsWith("https://") ||
-    trimmed.includes(".") && trimmed.includes("/");
+    (trimmed.includes(".") && trimmed.includes("/"));
   if (!looksLikeUrl) return null;
 
   if (
@@ -96,6 +126,47 @@ function isDirectVideoFile(input: string): boolean {
   return /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(input.trim());
 }
 
+function extractFilenameFromHeader(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const utf8Match = disposition.match(/filename\*=utf-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]).trim();
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const plainMatch = disposition.match(/filename=["']?([^"';]+)["']?/i);
+  if (plainMatch && plainMatch[1]) {
+    return plainMatch[1].trim();
+  }
+  return null;
+}
+
+function buildSafeFilename(
+  title: string,
+  format: string,
+  headerDisposition: string | null,
+  fallbackId: string
+): string {
+  const fromHeader = extractFilenameFromHeader(headerDisposition);
+  if (fromHeader) return fromHeader;
+
+  const ext = format.toLowerCase() === "mp3"
+    ? "mp3"
+    : ["png", "jpg", "jpeg"].includes(format.toLowerCase())
+    ? format.toLowerCase()
+    : "mp4";
+
+  const cleanBase = (title || `xerotools-${fallbackId}`)
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
+
+  return `${cleanBase || `xerotools-${fallbackId}`}.${ext}`;
+}
+
 export function MultiDownloader() {
   const [url, setUrl] = useState<string>("");
   const [detectedType, setDetectedType] = useState<DetectedType>(null);
@@ -111,39 +182,57 @@ export function MultiDownloader() {
   const [mediaUploader, setMediaUploader] = useState<string>("");
   const [mediaDuration, setMediaDuration] = useState<string>("");
   const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
-  const [isDirectImageFallback, setIsDirectImageFallback] = useState<boolean>(false);
   const [isSavingDownload, setIsSavingDownload] = useState<boolean>(false);
+  const [downloadRetryMessage, setDownloadRetryMessage] = useState<string | null>(null);
+
   const [serverStatus, setServerStatus] = useState<"checking" | "online" | "offline">("checking");
-  const [isOfflineError, setIsOfflineError] = useState<boolean>(false);
+  const [showFriendlyError, setShowFriendlyError] = useState<boolean>(false);
+  const [errorId, setErrorId] = useState<string>(() => generateErrorId());
 
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
-  const isBusy = status === "fetching" || status === "downloading" || status === "merging";
+  const isBusy =
+    status === "fetching" ||
+    status === "downloading" ||
+    status === "merging" ||
+    isSavingDownload;
 
-  // Check backend health on mount
+  const clearTimers = () => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    if (previewTimerRef.current) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+  };
+
+  const triggerFriendlyError = () => {
+    clearTimers();
+    activeJobIdRef.current = null;
+    setIsSavingDownload(false);
+    setDownloadRetryMessage(null);
+    setStatus("error");
+    setErrorId(generateErrorId());
+    setShowFriendlyError(true);
+  };
+
+  // Check backend health on mount (15-second timeout via AbortController)
   const checkServerHealth = async () => {
     setServerStatus("checking");
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`${FASTAPI_BASE_URL}/`, {
-        method: "GET",
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const res = await fetchWithTimeout(`${API_BASE}/`, { method: "GET" }, FETCH_TIMEOUT_MS);
       if (res.ok || res.status < 500) {
         setServerStatus("online");
-        setIsOfflineError(false);
       } else {
         setServerStatus("offline");
       }
     } catch {
-      clearTimeout(timeoutId);
       setServerStatus("offline");
     }
   };
@@ -179,12 +268,11 @@ export function MultiDownloader() {
   // Cleanup timers on unmount
   useEffect(() => {
     return () => {
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+      clearTimers();
     };
   }, []);
 
-  // Poll /api/status/{job_id} every 2 seconds
+  // Poll /status/{job_id} every 2 seconds with try/catch & 15s timeout
   useEffect(() => {
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
@@ -200,25 +288,24 @@ export function MultiDownloader() {
 
     const checkStatus = async () => {
       try {
-        let data: any = null;
-        try {
-          const proxyRes = await fetch(`/api/status/${targetJobId}`);
-          if (proxyRes.ok) {
-            data = await proxyRes.json();
-          }
-        } catch {
-          // fallback below
+        const res = await fetchWithTimeout(
+          `${API_BASE}/status/${targetJobId}`,
+          { method: "GET" },
+          FETCH_TIMEOUT_MS
+        );
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
         }
 
-        if (!data) {
-          const directRes = await fetch(`${FASTAPI_BASE_URL}/status/${targetJobId}`);
-          if (directRes.ok) {
-            data = await directRes.json();
-          }
-        }
+        const data = await res.json();
 
-        if (!data || !isMounted || activeJobIdRef.current !== targetJobId) {
+        if (!isMounted || activeJobIdRef.current !== targetJobId) {
           return;
+        }
+
+        if (!data || typeof data !== "object") {
+          throw new Error("Invalid status response");
         }
 
         const rawStatus = String(data.status || "").toLowerCase();
@@ -226,13 +313,7 @@ export function MultiDownloader() {
           typeof data.percent === "number" ? Math.round(data.percent) : 0;
 
         if (rawStatus === "failed" || rawStatus === "error") {
-          setStatus("error");
-          setErrorMessage(data.error || "Download failed on server. Please try another link.");
-          if (pollIntervalRef.current) {
-            clearInterval(pollIntervalRef.current);
-            pollIntervalRef.current = null;
-          }
-          return;
+          throw new Error("Backend processing failed");
         }
 
         // ONLY mark 100% complete when backend confirms completion (never on percent >= 100 alone)
@@ -257,7 +338,10 @@ export function MultiDownloader() {
         setStatus("downloading");
         setProgress(Math.min(94, Math.max(0, rawPercent)));
       } catch {
-        // Keep polling on transient network hiccup
+        if (!isMounted || activeJobIdRef.current !== targetJobId) {
+          return;
+        }
+        triggerFriendlyError();
       }
     };
 
@@ -288,25 +372,17 @@ export function MultiDownloader() {
     const trimmed = url.trim();
     if (!trimmed) return;
 
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-    if (previewTimerRef.current) {
-      clearTimeout(previewTimerRef.current);
-      previewTimerRef.current = null;
-    }
+    clearTimers();
 
     const currentDetected = detectUrlType(trimmed) || "video";
     setDetectedType(currentDetected);
+    setShowFriendlyError(false);
+    setDownloadRetryMessage(null);
     setStatus("fetching");
     setProgress(0);
     setJobId(null);
     activeJobIdRef.current = null;
-    setErrorMessage(null);
-    setIsOfflineError(false);
     setShowPreviewMedia(false);
-    setIsDirectImageFallback(false);
 
     const ytId = extractYouTubeId(trimmed);
     setYoutubeVideoId(ytId);
@@ -336,7 +412,28 @@ export function MultiDownloader() {
         resolutionArg = "1080";
       }
 
-      const result: PrepareResponse = await prepareMedia(trimmed, resolutionArg, apiType);
+      const formData = new FormData();
+      formData.append("url", trimmed);
+      formData.append("resolution", resolutionArg.replace(/[^0-9]/g, "") || "720");
+      formData.append("type", apiType);
+
+      const response = await fetchWithTimeout(
+        `${API_BASE}/prepare`,
+        {
+          method: "POST",
+          body: formData,
+        },
+        FETCH_TIMEOUT_MS
+      );
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const result: PrepareResponse = await response.json();
+      if (!result || !result.job_id) {
+        throw new Error("Missing job_id");
+      }
 
       if (result.thumbnail) {
         setThumbnailUrl(result.thumbnail);
@@ -353,127 +450,80 @@ export function MultiDownloader() {
       setJobId(receivedJobId);
       setProgress(5);
       setStatus("downloading");
-    } catch (err: any) {
-      const errMsg = String(err?.message || "");
-      const statusCode =
-        err instanceof PrepareMediaError ? err.statusCode : err?.statusCode;
-      const isNetworkOrOffline =
-        (err instanceof PrepareMediaError && err.isOffline) ||
-        err instanceof TypeError ||
-        err?.name === "AbortError" ||
-        statusCode === 502 ||
-        statusCode === 503 ||
-        statusCode === 504 ||
-        /failed to fetch|err_network|networkerror|network request failed|load failed|502|503|504|servers offline/i.test(
-          errMsg
-        );
-
-      // Scenario A: Backend is Offline (network error or 502/503/504)
-      if (isNetworkOrOffline) {
-        if (previewTimerRef.current) {
-          clearTimeout(previewTimerRef.current);
-          previewTimerRef.current = null;
-        }
-        setServerStatus("offline");
-        setIsOfflineError(true);
-        setStatus("error");
-        setErrorMessage(
-          "⚠️ All MultiDownloader Servers are currently Offline. Please try again after some hours."
-        );
-        return;
-      }
-
-      // Allow direct image URLs to render and convert cleanly if backend 4xx rejects raw image files
-      if (
-        currentDetected === "image" &&
-        (/\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(trimmed) || trimmed.includes("i.redd.it"))
-      ) {
-        setThumbnailUrl(trimmed);
-        setMediaTitle("Image Asset");
-        setIsDirectImageFallback(true);
-        setProgress(100);
-        setStatus("completed");
-        return;
-      }
-
-      if (previewTimerRef.current) {
-        clearTimeout(previewTimerRef.current);
-        previewTimerRef.current = null;
-      }
-      // Scenario B: Backend is Online, but Link is Bad (HTTP 400 / 404)
-      setIsOfflineError(false);
-      setStatus("error");
-      if (statusCode === 400 || statusCode === 404) {
-        setErrorMessage("Unsupported link or video unavailable. Retry Fetch.");
-      } else {
-        setErrorMessage(errMsg || "Unsupported link or video unavailable. Retry Fetch.");
-      }
+    } catch {
+      triggerFriendlyError();
     }
   };
 
-  const handleDownloadReadyClick = async () => {
-    if (status !== "completed") return;
+  // Fetch file as Blob with 408 & error retry loop (wait 3s, up to 5 attempts) — NEVER navigate to backend URL directly
+  const handleDownload = async () => {
+    if (status !== "completed" || !jobId || isSavingDownload) return;
 
-    if (isDirectImageFallback && thumbnailUrl) {
-      setIsSavingDownload(true);
-      try {
-        const img = new window.Image();
-        img.crossOrigin = "anonymous";
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = () => reject(new Error("Image conversion failed"));
-          img.src = thumbnailUrl;
-        });
-
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth || 1080;
-        canvas.height = img.naturalHeight || 1080;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          if (selectedFormat === "JPG" || selectedFormat === "JPEG") {
-            ctx.fillStyle = "#FFFFFF";
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-          }
-          ctx.drawImage(img, 0, 0);
-          const mime =
-            selectedFormat === "PNG" ? "image/png" : "image/jpeg";
-          const ext = selectedFormat.toLowerCase();
-          canvas.toBlob(
-            (blob) => {
-              if (blob) {
-                const blobUrl = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = blobUrl;
-                a.download = `xerotools-image.${ext}`;
-                document.body.appendChild(a);
-                a.click();
-                setTimeout(() => {
-                  document.body.removeChild(a);
-                  URL.revokeObjectURL(blobUrl);
-                }, 1000);
-              }
-            },
-            mime,
-            0.95
-          );
-        }
-      } catch {
-        const a = document.createElement("a");
-        a.href = thumbnailUrl;
-        a.download = `xerotools-image.${selectedFormat.toLowerCase()}`;
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => document.body.removeChild(a), 1000);
-      } finally {
-        setTimeout(() => setIsSavingDownload(false), 1200);
-      }
-      return;
-    }
-
-    if (!jobId) return;
     setIsSavingDownload(true);
-    window.location.href = `${FASTAPI_BASE_URL}/download/${jobId}`;
-    setTimeout(() => setIsSavingDownload(false), 3000);
+    setDownloadRetryMessage(null);
+
+    let attempts = 0;
+    const maxAttempts = 5;
+
+    while (attempts < maxAttempts) {
+      try {
+        const response = await fetchWithTimeout(
+          `${API_BASE}/download/${jobId}`,
+          { method: "GET" },
+          FETCH_TIMEOUT_MS
+        );
+
+        if (response.status === 408) {
+          // Backend says "still merging" - wait 3 seconds and retry
+          attempts++;
+          console.log(`⏳ Backend still merging... Retry ${attempts}/${maxAttempts}`);
+          if (attempts >= maxAttempts) {
+            triggerFriendlyError();
+            return;
+          }
+          setDownloadRetryMessage(
+            `Still merging audio & video... Retry ${attempts}/${maxAttempts}`
+          );
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          continue;
+        }
+
+        if (response.ok) {
+          setDownloadRetryMessage("Downloading file...");
+          const blob = await response.blob();
+          const objectUrl = window.URL.createObjectURL(blob);
+          const filename = buildSafeFilename(
+            mediaTitle,
+            selectedFormat,
+            response.headers.get("content-disposition"),
+            jobId
+          );
+          const a = document.createElement("a");
+          a.style.display = "none";
+          a.href = objectUrl;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          window.URL.revokeObjectURL(objectUrl);
+          document.body.removeChild(a);
+          setIsSavingDownload(false);
+          setDownloadRetryMessage(null);
+          return;
+        }
+
+        throw new Error(`Download failed: ${response.statusText || response.status}`);
+      } catch {
+        attempts++;
+        if (attempts >= maxAttempts) {
+          triggerFriendlyError();
+          return;
+        }
+        setDownloadRetryMessage(
+          `Retrying download... (${attempts}/${maxAttempts})`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    }
   };
 
   const handlePasteClipboard = async () => {
@@ -492,20 +542,11 @@ export function MultiDownloader() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const handleReset = () => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-    if (previewTimerRef.current) {
-      clearTimeout(previewTimerRef.current);
-      previewTimerRef.current = null;
-    }
+  const handleTryAgain = () => {
+    clearTimers();
     activeJobIdRef.current = null;
-    setUrl("");
-    setDetectedType(null);
-    setSelectedFormat("MP4");
-    setSelectedQuality("720p");
+    setShowFriendlyError(false);
+    setDownloadRetryMessage(null);
     setJobId(null);
     setProgress(0);
     setStatus("idle");
@@ -515,25 +556,39 @@ export function MultiDownloader() {
     setMediaUploader("");
     setMediaDuration("");
     setYoutubeVideoId(null);
-    setErrorMessage(null);
-    setIsOfflineError(false);
-    setIsDirectImageFallback(false);
+    setIsSavingDownload(false);
+  };
+
+  const handleReset = () => {
+    clearTimers();
+    activeJobIdRef.current = null;
+    setUrl("");
+    setDetectedType(null);
+    setSelectedFormat("MP4");
+    setSelectedQuality("720p");
+    setShowFriendlyError(false);
+    setDownloadRetryMessage(null);
+    setJobId(null);
+    setProgress(0);
+    setStatus("idle");
+    setThumbnailUrl(null);
+    setShowPreviewMedia(false);
+    setMediaTitle("");
+    setMediaUploader("");
+    setMediaDuration("");
+    setYoutubeVideoId(null);
     setIsSavingDownload(false);
   };
 
   const platformLabel = getPlatformLabel(url, detectedType);
   const showPreviewBox =
-    status === "fetching" ||
-    status === "downloading" ||
-    status === "merging" ||
-    status === "completed";
+    !showFriendlyError &&
+    (status === "fetching" ||
+      status === "downloading" ||
+      status === "merging" ||
+      status === "completed");
 
-  const playableVideoSrc =
-    status === "completed" && jobId && selectedFormat !== "MP3" && !isDirectImageFallback
-      ? `/api/download/${jobId}`
-      : isDirectVideoFile(url)
-      ? url.trim()
-      : undefined;
+  const directPlayableVideoSrc = isDirectVideoFile(url) ? url.trim() : undefined;
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-[#0B0B14]">
@@ -581,8 +636,8 @@ export function MultiDownloader() {
           </p>
         </div>
 
-        {/* Prominent Neo-Brutalist Offline Warning Card OR Download Form */}
-        {serverStatus === "offline" && !isOfflineError ? (
+        {/* Initial Health Check Offline Card OR Friendly Error Card OR Download Form */}
+        {serverStatus === "offline" && !showFriendlyError ? (
           <div
             ref={cardRef}
             className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-8 sm:p-14 mb-12 max-w-2xl mx-auto text-center"
@@ -606,76 +661,177 @@ export function MultiDownloader() {
               </button>
             </div>
           </div>
-        ) : (
-        <div
-          ref={cardRef}
-          className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12"
-        >
-          <div className="max-w-2xl mx-auto space-y-6">
-            {/* Large URL Input */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
-                  Media URL
-                </label>
-                <button
-                  type="button"
-                  onClick={handlePasteClipboard}
-                  disabled={isBusy}
-                  className="px-3 py-1.5 bg-white text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <ClipboardPaste className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>Paste Link</span>
-                </button>
+        ) : showFriendlyError ? (
+          /* Global Friendly Error Card */
+          <div
+            ref={cardRef}
+            className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-8 sm:p-14 mb-12 max-w-2xl mx-auto text-center"
+          >
+            <div className="flex flex-col items-center space-y-6">
+              <div className="w-20 h-20 rounded-2xl bg-red-100 border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] flex items-center justify-center">
+                <AlertTriangle className="w-10 h-10 text-red-600 stroke-[2.5]" />
               </div>
 
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                  <Link className="h-5 w-5 text-[#0B0B14] stroke-[2.5]" />
-                </div>
-                <input
-                  type="url"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  disabled={isBusy}
-                  placeholder="Paste YouTube, Instagram, TikTok, Vimeo, or Reddit URL..."
-                  className="block w-full pl-12 pr-20 py-4 bg-[#F8F9FA] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl text-[#0B0B14] font-bold text-sm sm:text-base placeholder-[#3B3D4D]/60 focus:bg-white focus:outline-none transition-all disabled:opacity-60"
-                />
-                {url && !isBusy && (
+              <div className="space-y-3 max-w-lg">
+                <h2 className="font-black text-xl sm:text-2xl text-[#0B0B14] leading-snug">
+                  ⚠️ Something went wrong on our end. Please try again after some time.
+                </h2>
+                <p className="font-mono text-xs sm:text-sm font-bold text-[#3B3D4D]">
+                  Our team has been notified. (Error ID: {errorId})
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleTryAgain}
+                className="px-7 py-3.5 rounded-2xl font-black text-base border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all inline-flex items-center gap-2.5 cursor-pointer"
+              >
+                <RefreshCw className="w-5 h-5 stroke-[2.5]" />
+                <span>Try Again</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            ref={cardRef}
+            className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12"
+          >
+            <div className="max-w-2xl mx-auto space-y-6">
+              {/* Large URL Input */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
+                    Media URL
+                  </label>
                   <button
                     type="button"
-                    onClick={handleReset}
-                    className="absolute inset-y-0 right-3 my-auto h-8 px-3 bg-white text-[#0B0B14] text-xs font-black rounded-lg border-2 border-[#0B0B14] hover:bg-[#F8F9FA] cursor-pointer transition-colors"
+                    onClick={handlePasteClipboard}
+                    disabled={isBusy}
+                    className="px-3 py-1.5 bg-white text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    Clear
+                    <ClipboardPaste className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Paste Link</span>
                   </button>
-                )}
-              </div>
-            </div>
-
-            {/* Smart URL Detection Dynamic Format & Quality Controls */}
-            {detectedType && (
-              <div className="p-5 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-4">
-                <div className="flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
-                  <span className="flex items-center gap-2">
-                    {detectedType === "image" ? (
-                      <Image className="w-4 h-4 stroke-[2.5]" />
-                    ) : selectedFormat === "MP3" ? (
-                      <Music className="w-4 h-4 stroke-[2.5]" />
-                    ) : (
-                      <Video className="w-4 h-4 stroke-[2.5]" />
-                    )}
-                    <span>Detected: {platformLabel}</span>
-                  </span>
-                  <span className="text-[#3B3D4D]">
-                    {selectedFormat}
-                    {detectedType === "youtube" ? ` / ${selectedQuality}` : ""}
-                  </span>
                 </div>
 
-                {/* YouTube Options */}
-                {detectedType === "youtube" && (
-                  <div className="space-y-3">
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                    <Link className="h-5 w-5 text-[#0B0B14] stroke-[2.5]" />
+                  </div>
+                  <input
+                    type="url"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    disabled={isBusy}
+                    placeholder="Paste YouTube, Instagram, TikTok, Vimeo, or Reddit URL..."
+                    className="block w-full pl-12 pr-20 py-4 bg-[#F8F9FA] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl text-[#0B0B14] font-bold text-sm sm:text-base placeholder-[#3B3D4D]/60 focus:bg-white focus:outline-none transition-all disabled:opacity-60"
+                  />
+                  {url && !isBusy && (
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      className="absolute inset-y-0 right-3 my-auto h-8 px-3 bg-white text-[#0B0B14] text-xs font-black rounded-lg border-2 border-[#0B0B14] hover:bg-[#F8F9FA] cursor-pointer transition-colors"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Smart URL Detection Dynamic Format & Quality Controls */}
+              {detectedType && (
+                <div className="p-5 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-4">
+                  <div className="flex items-center justify-between text-xs font-mono font-bold text-[#0B0B14]">
+                    <span className="flex items-center gap-2">
+                      {detectedType === "image" ? (
+                        <Image className="w-4 h-4 stroke-[2.5]" />
+                      ) : selectedFormat === "MP3" ? (
+                        <Music className="w-4 h-4 stroke-[2.5]" />
+                      ) : (
+                        <Video className="w-4 h-4 stroke-[2.5]" />
+                      )}
+                      <span>Detected: {platformLabel}</span>
+                    </span>
+                    <span className="text-[#3B3D4D]">
+                      {selectedFormat}
+                      {detectedType === "youtube" ? ` / ${selectedQuality}` : ""}
+                    </span>
+                  </div>
+
+                  {/* YouTube Options */}
+                  {detectedType === "youtube" && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSelectFormat("MP4")}
+                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
+                            selectedFormat === "MP4"
+                              ? "bg-[#C8F751] text-[#0B0B14]"
+                              : "bg-white text-[#0B0B14]"
+                          }`}
+                        >
+                          <Video className="w-4 h-4 stroke-[2.5]" />
+                          <span>MP4 (Video)</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSelectFormat("MP3")}
+                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
+                            selectedFormat === "MP3"
+                              ? "bg-[#C8F751] text-[#0B0B14]"
+                              : "bg-white text-[#0B0B14]"
+                          }`}
+                        >
+                          <Music className="w-4 h-4 stroke-[2.5]" />
+                          <span>MP3 (Audio)</span>
+                        </button>
+                      </div>
+
+                      {selectedFormat === "MP4" ? (
+                        <div className="grid grid-cols-3 gap-2.5">
+                          {["420p", "720p", "1080p"].map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setSelectedQuality(q)}
+                              className={`py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer disabled:opacity-60 ${
+                                selectedQuality === q
+                                  ? "bg-[#0B0B14] text-[#C8F751]"
+                                  : "bg-white text-[#0B0B14]"
+                              }`}
+                            >
+                              {q}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {["320kbps", "120kbps"].map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setSelectedQuality(q)}
+                              className={`py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer disabled:opacity-60 ${
+                                selectedQuality === q
+                                  ? "bg-[#0B0B14] text-[#C8F751]"
+                                  : "bg-white text-[#0B0B14]"
+                              }`}
+                            >
+                              {q}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Other Video Platform Options */}
+                  {detectedType === "video" && (
                     <div className="grid grid-cols-2 gap-3">
                       <button
                         type="button"
@@ -688,7 +844,7 @@ export function MultiDownloader() {
                         }`}
                       >
                         <Video className="w-4 h-4 stroke-[2.5]" />
-                        <span>MP4 (Video)</span>
+                        <span>MP4</span>
                       </button>
                       <button
                         type="button"
@@ -701,367 +857,265 @@ export function MultiDownloader() {
                         }`}
                       >
                         <Music className="w-4 h-4 stroke-[2.5]" />
-                        <span>MP3 (Audio)</span>
+                        <span>MP3</span>
                       </button>
                     </div>
+                  )}
 
-                    {selectedFormat === "MP4" ? (
-                      <div className="grid grid-cols-3 gap-2.5">
-                        {["420p", "720p", "1080p"].map((q) => (
-                          <button
-                            key={q}
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setSelectedQuality(q)}
-                            className={`py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer disabled:opacity-60 ${
-                              selectedQuality === q
-                                ? "bg-[#0B0B14] text-[#C8F751]"
-                                : "bg-white text-[#0B0B14]"
-                            }`}
-                          >
-                            {q}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-2.5">
-                        {["320kbps", "120kbps"].map((q) => (
-                          <button
-                            key={q}
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => setSelectedQuality(q)}
-                            className={`py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer disabled:opacity-60 ${
-                              selectedQuality === q
-                                ? "bg-[#0B0B14] text-[#C8F751]"
-                                : "bg-white text-[#0B0B14]"
-                            }`}
-                          >
-                            {q}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Other Video Platform Options */}
-                {detectedType === "video" && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleSelectFormat("MP4")}
-                      className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                        selectedFormat === "MP4"
-                          ? "bg-[#C8F751] text-[#0B0B14]"
-                          : "bg-white text-[#0B0B14]"
-                      }`}
-                    >
-                      <Video className="w-4 h-4 stroke-[2.5]" />
-                      <span>MP4</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleSelectFormat("MP3")}
-                      className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                        selectedFormat === "MP3"
-                          ? "bg-[#C8F751] text-[#0B0B14]"
-                          : "bg-white text-[#0B0B14]"
-                      }`}
-                    >
-                      <Music className="w-4 h-4 stroke-[2.5]" />
-                      <span>MP3</span>
-                    </button>
-                  </div>
-                )}
-
-                {/* Image / Post Link Options */}
-                {detectedType === "image" && (
-                  <div className="grid grid-cols-3 gap-3">
-                    {["PNG", "JPG", "JPEG"].map((fmt) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleSelectFormat(fmt)}
-                        className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                          selectedFormat === fmt
-                            ? "bg-[#C8F751] text-[#0B0B14]"
-                            : "bg-white text-[#0B0B14]"
-                        }`}
-                      >
-                        <Image className="w-4 h-4 stroke-[2.5]" />
-                        <span>{fmt}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Big Lime Fetch Button */}
-            {(status === "idle" || status === "error") && url.trim() && (
-              <button
-                type="button"
-                onClick={handleFetch}
-                className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
-              >
-                <Download className="w-5 h-5 stroke-[2.5]" />
-                <span>Fetch</span>
-              </button>
-            )}
-
-            {/* Error State */}
-            {status === "error" && errorMessage && (
-              <div className="p-5 bg-red-100 border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl flex items-start gap-3">
-                {isOfflineError ? (
-                  <ServerCrash className="w-6 h-6 text-red-600 shrink-0 mt-0.5 stroke-[2.5]" />
-                ) : (
-                  <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5 stroke-[2.5]" />
-                )}
-                <div className="flex-1 space-y-3">
-                  <p className="text-sm sm:text-base font-black text-[#0B0B14]">
-                    {errorMessage}
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={handleFetch}
-                      className="px-3.5 py-1.5 bg-white text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer"
-                    >
-                      Retry Fetch
-                    </button>
-                    {isOfflineError && (
-                      <button
-                        type="button"
-                        onClick={checkServerHealth}
-                        className="px-3.5 py-1.5 bg-[#C8F751] text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 stroke-[2.5]" />
-                        <span>Check Server Status</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Live Preview Box (Thumbnail immediately -> Video/Image after exactly 1.5s) */}
-            {showPreviewBox && (
-              <div className="space-y-5">
-                <div className="relative w-full h-[300px] sm:h-[420px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#0B0B14] flex items-center justify-center">
-                  {!showPreviewMedia ? (
-                    /* Immediate Thumbnail Stage (0s -> 1.5s) */
-                    <div className="relative w-full h-full flex items-center justify-center bg-[#0B0B14]">
-                      {thumbnailUrl ? (
-                        <img
-                          src={thumbnailUrl}
-                          alt={mediaTitle || "Media thumbnail"}
-                          className="w-full h-full object-cover"
-                          onError={(e) => {
-                            (e.target as HTMLElement).style.display = "none";
-                          }}
-                        />
-                      ) : (
-                        <div className="flex flex-col items-center justify-center text-white gap-3 p-6 text-center">
-                          <Loader2 className="w-10 h-10 text-[#C8F751] animate-spin stroke-[2.5]" />
-                          <span className="text-sm font-bold text-white/90">
-                            Loading preview thumbnail...
-                          </span>
-                        </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35 pointer-events-none" />
-                      <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs font-mono font-bold text-white">
-                        <span>{platformLabel}</span>
-                        <span className="text-[#C8F751]">Starting live player...</span>
-                      </div>
-                    </div>
-                  ) : detectedType === "image" ? (
-                    /* Image Post Preview Stage */
-                    <div className="relative w-full h-full flex items-center justify-center bg-[#F8F9FA] p-3">
-                      {thumbnailUrl ? (
-                        <img
-                          src={thumbnailUrl}
-                          alt={mediaTitle || "Image preview"}
-                          className="w-full h-full object-contain"
-                        />
-                      ) : (
-                        <div className="flex flex-col items-center justify-center text-[#0B0B14] gap-2">
-                          <Image className="w-10 h-10 stroke-[2.5]" />
-                          <span className="text-sm font-black">Image Preview Ready</span>
-                        </div>
-                      )}
-                    </div>
-                  ) : detectedType === "youtube" && youtubeVideoId ? (
-                    /* Playable Video Preview Stage for YouTube */
-                    <div className="relative w-full h-full bg-black">
-                      <iframe
-                        width="100%"
-                        height="100%"
-                        src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&mute=0&controls=1&loop=1`}
-                        title={mediaTitle || "Video Preview"}
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                        allowFullScreen
-                        className="w-full h-full border-0 block"
-                      />
-                    </div>
-                  ) : (
-                    /* Playable HTML5 <video> Player Stage */
-                    <div className="relative w-full h-full bg-black flex items-center justify-center">
-                      <video
-                        key={playableVideoSrc || "poster-video"}
-                        src={playableVideoSrc}
-                        poster={thumbnailUrl || undefined}
-                        controls
-                        autoPlay={Boolean(playableVideoSrc)}
-                        playsInline
-                        className="w-full h-full object-contain bg-black"
-                      />
-                      {!playableVideoSrc && thumbnailUrl && (
-                        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between px-3 py-2 bg-black/80 text-white text-xs font-mono font-bold rounded-xl border border-white/20 pointer-events-none">
-                          <span>{platformLabel} Stream</span>
-                          <span className="text-[#C8F751]">Buffering playable video...</span>
-                        </div>
-                      )}
+                  {/* Image / Post Link Options */}
+                  {detectedType === "image" && (
+                    <div className="grid grid-cols-3 gap-3">
+                      {["PNG", "JPG", "JPEG"].map((fmt) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSelectFormat(fmt)}
+                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
+                            selectedFormat === fmt
+                              ? "bg-[#C8F751] text-[#0B0B14]"
+                              : "bg-white text-[#0B0B14]"
+                          }`}
+                        >
+                          <Image className="w-4 h-4 stroke-[2.5]" />
+                          <span>{fmt}</span>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
+              )}
 
-                {/* Media Metadata */}
-                {(mediaTitle || mediaUploader || mediaDuration) && (
-                  <div className="space-y-1.5">
-                    <h3 className="text-xl sm:text-2xl font-black text-[#0B0B14] tracking-[-0.03em] leading-snug">
-                      {mediaTitle}
-                    </h3>
-                    <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-[#3B3D4D]">
-                      <span>{platformLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {selectedFormat}
-                        {detectedType === "youtube" ? ` (${selectedQuality})` : ""}
-                      </span>
-                      {mediaUploader && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-[#0B0B14]">{mediaUploader}</span>
-                        </>
-                      )}
-                      {mediaDuration && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 font-mono">
-                            <Clock className="w-3.5 h-3.5 stroke-[2.5]" />
-                            {mediaDuration}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
+              {/* Big Lime Fetch Button */}
+              {status === "idle" && url.trim() && (
+                <button
+                  type="button"
+                  onClick={handleFetch}
+                  className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                >
+                  <Download className="w-5 h-5 stroke-[2.5]" />
+                  <span>Fetch</span>
+                </button>
+              )}
 
-                {/* Progress Bar & "Silent Video" Bug Fix */}
-                {status !== "completed" ? (
-                  <div className="p-5 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <Loader2 className="w-5 h-5 animate-spin text-[#0B0B14] stroke-[2.5]" />
-                        <span className="text-sm sm:text-base font-black text-[#0B0B14] tabular-nums">
-                          {status === "fetching"
-                            ? "Preparing download stream..."
-                            : status === "merging"
-                            ? "Merging audio and video... 95%"
-                            : `Downloading... ${progress}%`}
-                        </span>
+              {/* Live Preview Box (Thumbnail immediately -> Video/Image after exactly 1.5s) */}
+              {showPreviewBox && (
+                <div className="space-y-5">
+                  <div className="relative w-full h-[300px] sm:h-[420px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#0B0B14] flex items-center justify-center">
+                    {!showPreviewMedia ? (
+                      /* Immediate Thumbnail Stage (0s -> 1.5s) */
+                      <div className="relative w-full h-full flex items-center justify-center bg-[#0B0B14]">
+                        {thumbnailUrl ? (
+                          <img
+                            src={thumbnailUrl}
+                            alt={mediaTitle || "Media thumbnail"}
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.target as HTMLElement).style.display = "none";
+                            }}
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-white gap-3 p-6 text-center">
+                            <Loader2 className="w-10 h-10 text-[#C8F751] animate-spin stroke-[2.5]" />
+                            <span className="text-sm font-bold text-white/90">
+                              Loading preview thumbnail...
+                            </span>
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35 pointer-events-none" />
+                        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs font-mono font-bold text-white">
+                          <span>{platformLabel}</span>
+                          <span className="text-[#C8F751]">Starting live player...</span>
+                        </div>
                       </div>
-                      <span className="text-xs font-mono font-bold text-[#3B3D4D] tabular-nums">
-                        {status === "merging" ? "95%" : `${progress}%`}
-                      </span>
-                    </div>
-
-                    <div className="w-full bg-white h-4 rounded-full border-2 border-[#0B0B14] overflow-hidden p-0.5">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 border-r-2 border-[#0B0B14] ${
-                          status === "merging" ? "bg-[#FF7A3D]" : "bg-[#C8F751]"
-                        }`}
-                        style={{
-                          width: `${status === "merging" ? 95 : Math.min(94, progress)}%`,
-                        }}
-                      />
-                    </div>
+                    ) : detectedType === "image" ? (
+                      /* Image Post Preview Stage */
+                      <div className="relative w-full h-full flex items-center justify-center bg-[#F8F9FA] p-3">
+                        {thumbnailUrl ? (
+                          <img
+                            src={thumbnailUrl}
+                            alt={mediaTitle || "Image preview"}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-[#0B0B14] gap-2">
+                            <Image className="w-10 h-10 stroke-[2.5]" />
+                            <span className="text-sm font-black">Image Preview Ready</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : detectedType === "youtube" && youtubeVideoId ? (
+                      /* Playable Video Preview Stage for YouTube */
+                      <div className="relative w-full h-full bg-black">
+                        <iframe
+                          width="100%"
+                          height="100%"
+                          src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&mute=0&controls=1&loop=1`}
+                          title={mediaTitle || "Video Preview"}
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                          className="w-full h-full border-0 block"
+                        />
+                      </div>
+                    ) : (
+                      /* Playable HTML5 <video> Player Stage */
+                      <div className="relative w-full h-full bg-black flex items-center justify-center">
+                        <video
+                          key={directPlayableVideoSrc || "poster-video"}
+                          src={directPlayableVideoSrc}
+                          poster={thumbnailUrl || undefined}
+                          controls
+                          autoPlay={Boolean(directPlayableVideoSrc)}
+                          playsInline
+                          className="w-full h-full object-contain bg-black"
+                        />
+                        {!directPlayableVideoSrc && thumbnailUrl && (
+                          <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between px-3 py-2 bg-black/80 text-white text-xs font-mono font-bold rounded-xl border border-white/20 pointer-events-none">
+                            <span>{platformLabel} Stream</span>
+                            <span className="text-[#C8F751]">
+                              {status === "completed" ? "Ready to download" : "Preparing media..."}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  /* Completed State: 100%, Green Checkmark, Big Lime Download Ready Button */
-                  <div className="space-y-4">
-                    <div className="p-4 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-2.5">
-                      <div className="flex items-center justify-between">
+
+                  {/* Media Metadata */}
+                  {(mediaTitle || mediaUploader || mediaDuration) && (
+                    <div className="space-y-1.5">
+                      <h3 className="text-xl sm:text-2xl font-black text-[#0B0B14] tracking-[-0.03em] leading-snug">
+                        {mediaTitle}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-[#3B3D4D]">
+                        <span>{platformLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {selectedFormat}
+                          {detectedType === "youtube" ? ` (${selectedQuality})` : ""}
+                        </span>
+                        {mediaUploader && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[#0B0B14]">{mediaUploader}</span>
+                          </>
+                        )}
+                        {mediaDuration && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Clock className="w-3.5 h-3.5 stroke-[2.5]" />
+                              {mediaDuration}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Progress Bar & "Silent Video" Bug Fix */}
+                  {status !== "completed" ? (
+                    <div className="p-5 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-3">
+                      <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600 stroke-[2.5]" />
-                          <span className="text-sm sm:text-base font-black text-[#0B0B14]">
-                            Audio and video verified
+                          <Loader2 className="w-5 h-5 animate-spin text-[#0B0B14] stroke-[2.5]" />
+                          <span className="text-sm sm:text-base font-black text-[#0B0B14] tabular-nums">
+                            {status === "fetching"
+                              ? "Preparing download stream..."
+                              : status === "merging"
+                              ? "Merging audio and video... 95%"
+                              : `Downloading... ${progress}%`}
                           </span>
                         </div>
-                        <span className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
-                          100%
+                        <span className="text-xs font-mono font-bold text-[#3B3D4D] tabular-nums">
+                          {status === "merging" ? "95%" : `${progress}%`}
                         </span>
                       </div>
+
                       <div className="w-full bg-white h-4 rounded-full border-2 border-[#0B0B14] overflow-hidden p-0.5">
                         <div
-                          className="h-full bg-emerald-500 rounded-full transition-all duration-300"
-                          style={{ width: "100%" }}
+                          className={`h-full rounded-full transition-all duration-300 border-r-2 border-[#0B0B14] ${
+                            status === "merging" ? "bg-[#FF7A3D]" : "bg-[#C8F751]"
+                          }`}
+                          style={{
+                            width: `${status === "merging" ? 95 : Math.min(94, progress)}%`,
+                          }}
                         />
                       </div>
                     </div>
+                  ) : (
+                    /* Completed State: 100%, Green Checkmark, Big Lime Download Ready Button (Blob Download) */
+                    <div className="space-y-4">
+                      <div className="p-4 bg-[#F8F9FA] rounded-2xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2.5">
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600 stroke-[2.5]" />
+                            <span className="text-sm sm:text-base font-black text-[#0B0B14]">
+                              Audio and video verified
+                            </span>
+                          </div>
+                          <span className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
+                            100%
+                          </span>
+                        </div>
+                        <div className="w-full bg-white h-4 rounded-full border-2 border-[#0B0B14] overflow-hidden p-0.5">
+                          <div
+                            className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                            style={{ width: "100%" }}
+                          />
+                        </div>
+                      </div>
 
+                      <button
+                        type="button"
+                        disabled={isSavingDownload}
+                        onClick={handleDownload}
+                        className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-70"
+                      >
+                        {isSavingDownload ? (
+                          <>
+                            <Loader2 className="w-6 h-6 animate-spin stroke-[2.5]" />
+                            <span>
+                              {downloadRetryMessage || "Preparing File Download..."}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-6 h-6 stroke-[2.5]" />
+                            <span>Download Ready</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Secondary Actions */}
+                  <div className="flex flex-wrap gap-3">
                     <button
                       type="button"
-                      disabled={isSavingDownload}
-                      onClick={handleDownloadReadyClick}
-                      className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-70"
+                      onClick={handleCopyLink}
+                      className="flex-1 py-3 px-4 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      {isSavingDownload ? (
-                        <>
-                          <Loader2 className="w-6 h-6 animate-spin stroke-[2.5]" />
-                          <span>Starting Download...</span>
-                        </>
+                      {copiedLink ? (
+                        <Check className="w-4 h-4 text-emerald-600 stroke-[2.5]" />
                       ) : (
-                        <>
-                          <Download className="w-6 h-6 stroke-[2.5]" />
-                          <span>Download Ready</span>
-                        </>
+                        <Copy className="w-4 h-4 stroke-[2.5]" />
                       )}
+                      <span>{copiedLink ? "Link Copied" : "Copy Link"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      className="flex-1 py-3 px-4 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 stroke-[2.5]" />
+                      <span>Download Another</span>
                     </button>
                   </div>
-                )}
-
-                {/* Secondary Actions */}
-                <div className="flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onClick={handleCopyLink}
-                    className="flex-1 py-3 px-4 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {copiedLink ? (
-                      <Check className="w-4 h-4 text-emerald-600 stroke-[2.5]" />
-                    ) : (
-                      <Copy className="w-4 h-4 stroke-[2.5]" />
-                    )}
-                    <span>{copiedLink ? "Link Copied" : "Copy Link"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleReset}
-                    className="flex-1 py-3 px-4 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <RotateCcw className="w-4 h-4 stroke-[2.5]" />
-                    <span>Download Another</span>
-                  </button>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div>
         )}
       </div>
     </div>
