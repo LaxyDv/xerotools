@@ -73,14 +73,6 @@ function getPlatformLabel(input: string): string {
   return "Web Media";
 }
 
-function isDirectVideoFile(input: string): boolean {
-  return /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(input.trim());
-}
-
-function isDirectAudioFile(input: string): boolean {
-  return /\.(mp3|m4a|opus|wav|ogg)(\?|#|$)/i.test(input.trim());
-}
-
 export function MultiDownloader() {
   const [url, setUrl] = useState<string>("");
   const [selectedType, setSelectedType] = useState<MediaTypeOption>("video");
@@ -397,20 +389,6 @@ export function MultiDownloader() {
       status === "merging" ||
       status === "ready");
 
-  const playableVideoSrc =
-    status === "ready" && jobId && selectedType === "video"
-      ? `${API_BASE}/download/${jobId}`
-      : isDirectVideoFile(url)
-      ? url.trim()
-      : undefined;
-
-  const playableAudioSrc =
-    status === "ready" && jobId && selectedType === "audio"
-      ? `${API_BASE}/download/${jobId}`
-      : isDirectAudioFile(url)
-      ? url.trim()
-      : undefined;
-
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-[#0B0B14]">
       <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-12">
@@ -609,12 +587,50 @@ export function MultiDownloader() {
                 </button>
               )}
 
-              {/* Live Preview Box (Thumbnail immediately -> Video/Audio player after exactly 1.5s) */}
+              {/* Live Preview Box (1.5s thumbnail -> YouTube embed for Video, thumbnail + lime badge for Audio) */}
               {showPreviewBox && (
                 <div className="space-y-5">
-                  <div className="relative w-full h-[300px] sm:h-[420px] rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#0B0B14] flex items-center justify-center">
-                    {!showPreviewMedia ? (
-                      /* Immediate Thumbnail Stage (0s -> 1.5s) */
+                  <div className="relative w-full aspect-video rounded-2xl overflow-hidden border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] bg-[#0B0B14] flex items-center justify-center">
+                    {selectedType === "audio" ? (
+                      /* Audio Mode: Static Thumbnail Only + Lime Badge (No iframe, No <audio> player) */
+                      <div className="relative w-full h-full flex items-center justify-center bg-[#0B0B14]">
+                        {thumbnailUrl ? (
+                          <img
+                            src={thumbnailUrl}
+                            alt={mediaTitle || "Audio thumbnail"}
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.target as HTMLElement).style.display = "none";
+                            }}
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-white gap-3 p-6 text-center">
+                            <Loader2 className="w-10 h-10 text-[#C8F751] animate-spin stroke-[2.5]" />
+                            <span className="text-sm font-bold text-white/90">
+                              Loading preview thumbnail...
+                            </span>
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35 pointer-events-none" />
+                        <div className="absolute top-3 left-3 sm:top-4 sm:left-4 z-10 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#C8F751] text-[#0B0B14] border-2 border-[#0B0B14] shadow-[3px_3px_0px_#0B0B14] text-xs font-black">
+                          <span>🎵 Audio Mode</span>
+                        </div>
+                        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs font-mono font-bold text-white pointer-events-none">
+                          <span>{platformLabel}</span>
+                          <span className="text-[#C8F751]">Audio Extraction</span>
+                        </div>
+                      </div>
+                    ) : showPreviewMedia && youtubeVideoId ? (
+                      /* Video Mode (>= 1.5s): YouTube Iframe Embed Only */
+                      <iframe
+                        src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&rel=0&modestbranding=1`}
+                        title={mediaTitle || "Video Preview"}
+                        allow="autoplay; encrypted-media"
+                        allowFullScreen
+                        className="w-full h-full border-0 block"
+                      />
+                    ) : (
+                      /* Immediate Thumbnail Stage (0s -> 1.5s, or non-YouTube fallback without raw <video>) */
                       <div className="relative w-full h-full flex items-center justify-center bg-[#0B0B14]">
                         {thumbnailUrl ? (
                           <img
@@ -634,85 +650,12 @@ export function MultiDownloader() {
                           </div>
                         )}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35 pointer-events-none" />
-                        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs font-mono font-bold text-white">
+                        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs font-mono font-bold text-white pointer-events-none">
                           <span>{platformLabel}</span>
-                          <span className="text-[#C8F751]">Starting live player...</span>
+                          <span className="text-[#C8F751]">
+                            {!showPreviewMedia ? "Starting live player..." : "Video Preview"}
+                          </span>
                         </div>
-                      </div>
-                    ) : selectedType === "audio" ? (
-                      /* Playable Audio Player Stage */
-                      <div className="relative w-full h-full flex flex-col items-center justify-center bg-[#0B0B14] p-6">
-                        {thumbnailUrl && (
-                          <img
-                            src={thumbnailUrl}
-                            alt={mediaTitle || "Audio artwork"}
-                            className="absolute inset-0 w-full h-full object-cover opacity-30 blur-xs pointer-events-none"
-                          />
-                        )}
-                        <div className="relative z-10 w-full max-w-md bg-white rounded-2xl border-2 border-[#0B0B14] shadow-[6px_6px_0px_#0B0B14] p-5 space-y-4">
-                          <div className="flex items-center gap-3">
-                            <div className="w-12 h-12 rounded-xl bg-[#C8F751] border-2 border-[#0B0B14] flex items-center justify-center shrink-0">
-                              <Music className="w-6 h-6 text-[#0B0B14] stroke-[2.5]" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-sm font-black text-[#0B0B14] truncate">
-                                {mediaTitle || "Audio Stream"}
-                              </p>
-                              <p className="text-xs font-mono font-bold text-[#3B3D4D]">
-                                {status === "ready" ? "Audio Preview Ready" : "Preparing Audio Stream..."}
-                              </p>
-                            </div>
-                          </div>
-                          <audio
-                            key={playableAudioSrc || "audio-pending"}
-                            src={playableAudioSrc}
-                            controls
-                            autoPlay={Boolean(playableAudioSrc)}
-                            className="w-full"
-                          />
-                        </div>
-                      </div>
-                    ) : playableVideoSrc ? (
-                      /* Playable HTML5 <video> Player Stage */
-                      <div className="relative w-full h-full bg-black flex items-center justify-center">
-                        <video
-                          key={playableVideoSrc}
-                          src={playableVideoSrc}
-                          poster={thumbnailUrl || undefined}
-                          controls
-                          autoPlay
-                          playsInline
-                          className="w-full h-full object-contain bg-black"
-                        />
-                      </div>
-                    ) : youtubeVideoId ? (
-                      /* Playable Video Preview while YouTube downloads */
-                      <div className="relative w-full h-full bg-black">
-                        <iframe
-                          width="100%"
-                          height="100%"
-                          src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&mute=0&controls=1&loop=1`}
-                          title={mediaTitle || "Video Preview"}
-                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                          allowFullScreen
-                          className="w-full h-full border-0 block"
-                        />
-                      </div>
-                    ) : (
-                      /* Playable HTML5 <video> fallback container */
-                      <div className="relative w-full h-full bg-black flex items-center justify-center">
-                        <video
-                          poster={thumbnailUrl || undefined}
-                          controls
-                          playsInline
-                          className="w-full h-full object-contain bg-black"
-                        />
-                        {thumbnailUrl && (
-                          <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between px-3 py-2 bg-black/80 text-white text-xs font-mono font-bold rounded-xl border border-white/20 pointer-events-none">
-                            <span>{platformLabel}</span>
-                            <span className="text-[#C8F751]">Preparing video stream...</span>
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
@@ -802,6 +745,8 @@ export function MultiDownloader() {
                       {status === "ready" && jobId && (
                         <a
                           href={`${API_BASE}/download/${jobId}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           download={backendFilename || ""}
                           className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
                         >
