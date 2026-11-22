@@ -234,13 +234,6 @@ export function ThumbnailTool() {
           <div className="order-last sm:order-none w-full sm:w-auto flex items-center justify-center sm:absolute sm:left-1/2 sm:-translate-x-1/2 z-10">
             <Badge>POWERED BY XQD</Badge>
           </div>
-
-          <RouterLink
-            to="/tools/multi-downloader"
-            className="inline-flex items-center px-3.5 py-2 rounded-2xl border-2 border-black bg-white text-black font-bold text-xs shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all whitespace-nowrap z-10"
-          >
-            Multi Downloader
-          </RouterLink>
         </div>
 
         {/* Page Heading */}
