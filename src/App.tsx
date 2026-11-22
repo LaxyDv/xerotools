@@ -17,6 +17,8 @@ const DownloaderPage = lazy(() => import("./pages/DownloaderPage").then((m) => (
 const BackgroundRemover = lazy(() => import("./pages/BackgroundRemover").then((m) => ({ default: m.BackgroundRemover })));
 const NewspaperMatchCut = lazy(() => import("./pages/NewspaperMatchCut").then((m) => ({ default: m.NewspaperMatchCut })));
 const FlightMap = lazy(() => import("./pages/FlightMap").then((m) => ({ default: m.FlightMap })));
+const ThumbnailTool = lazy(() => import("./pages/ThumbnailTool").then((m) => ({ default: m.ThumbnailTool })));
+const ThumbnailEditor = lazy(() => import("./pages/ThumbnailEditor").then((m) => ({ default: m.ThumbnailEditor })));
 const ToolPage = lazy(() => import("./pages/ToolPage").then((m) => ({ default: m.ToolPage })));
 
 function ScrollToTop() {
@@ -59,6 +61,12 @@ export default function App() {
             <Route path="tools/background-remover" element={<BackgroundRemover />} />
             <Route path="bg-remover" element={<BackgroundRemover />} />
             <Route path="background-remover" element={<BackgroundRemover />} />
+
+            <Route path="tools/thumbnail" element={<ThumbnailTool />} />
+            <Route path="thumbnail" element={<ThumbnailTool />} />
+            <Route path="tools/thumbnail-grabber" element={<ThumbnailTool />} />
+            <Route path="tools/thumbnail-editor" element={<ThumbnailEditor />} />
+            <Route path="thumbnail-editor" element={<ThumbnailEditor />} />
 
             {/* Viral Effects Pages */}
             <Route path="tools/newspaper-match" element={<NewspaperMatchCut />} />

@@ -165,6 +165,87 @@ app.post("/api/prepare", upload.none(), async (req, res) => {
   }
 });
 
+// 0.05 Thumbnail extractor proxy
+app.post("/api/thumbnail", upload.none(), async (req, res) => {
+  try {
+    const url = req.body?.url;
+    if (!url) {
+      return res.status(400).json({ detail: "Missing required parameter 'url'." });
+    }
+
+    const form = new FormData();
+    form.append("url", String(url).trim());
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/thumbnail`, form, {
+      headers: form.getHeaders(),
+      timeout: 30000,
+    });
+
+    res.json(response.data);
+  } catch (err: any) {
+    if (err.response) {
+      const status = err.response.status || 500;
+      const data = err.response.data || { detail: err.message };
+      return res.status(status).json(data);
+    }
+    const isTimeout = err.code === "ECONNABORTED" || err.code === "ETIMEDOUT";
+    const status = isTimeout ? 504 : 502;
+    res.status(status).json({
+      detail: err.message || "Thumbnail server is unreachable",
+      isOffline: true,
+    });
+  }
+});
+
+// 0.06 Safe public thumbnail image proxy for HD downloads and canvas editing
+app.get("/api/thumbnail-image", async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    if (!rawUrl) {
+      return res.status(400).json({ error: "Missing url query parameter" });
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: "Invalid image URL" });
+    }
+
+    if (parsed.protocol !== "https:") {
+      return res.status(400).json({ error: "Only HTTPS image URLs are allowed" });
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isAllowedHost =
+      host === "i.ytimg.com" ||
+      host.endsWith(".ytimg.com") ||
+      host === "img.youtube.com" ||
+      host.endsWith(".ggpht.com") ||
+      host.endsWith(".googleusercontent.com") ||
+      host === "api.xero-backnode1.de5.net";
+
+    if (!isAllowedHost) {
+      return res.status(403).json({ error: "Image host is not permitted" });
+    }
+
+    const response = await axios.get(parsed.toString(), {
+      responseType: "stream",
+      timeout: 20000,
+    });
+
+    const contentType = response.headers["content-type"]
+      ? String(response.headers["content-type"])
+      : "image/jpeg";
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    response.data.pipe(res);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    res.status(status).json({ error: "Failed to fetch thumbnail image" });
+  }
+});
+
 // 0.1 Download prepared job endpoint
 app.get("/api/download/:jobId", async (req, res) => {
   try {

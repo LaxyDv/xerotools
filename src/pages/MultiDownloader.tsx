@@ -18,11 +18,15 @@ import {
   AlertTriangle,
   ServerCrash,
   RefreshCw,
+  Image as ImageIcon,
+  X,
 } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import { extractYouTubeId, PrepareResponse } from "../services/api";
 
-const API_BASE = "https://api.xero-backnode1.de5.net";
+const API_BASE =
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_URL ||
+  "https://api.xero-backnode1.de5.net";
 const FETCH_TIMEOUT_MS = 15000;
 
 type MediaTypeOption = "video" | "audio";
@@ -91,6 +95,7 @@ export function MultiDownloader() {
 
   const [serverStatus, setServerStatus] = useState<"checking" | "online" | "offline">("checking");
   const [showFriendlyError, setShowFriendlyError] = useState<boolean>(false);
+  const [youtubeDisabledMessage, setYoutubeDisabledMessage] = useState<string | null>(null);
   const [errorId, setErrorId] = useState<string>(() => generateErrorId());
 
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -244,6 +249,7 @@ export function MultiDownloader() {
     clearTimers();
 
     setShowFriendlyError(false);
+    setYoutubeDisabledMessage(null);
     setStatus("fetching");
     setProgress(0);
     setJobId(null);
@@ -281,6 +287,36 @@ export function MultiDownloader() {
       );
 
       if (!response.ok) {
+        if (response.status === 400) {
+          let errorDetail = "";
+          try {
+            const rawText = await response.text();
+            try {
+              const parsed = JSON.parse(rawText);
+              errorDetail = String(parsed?.detail || parsed?.error || parsed?.message || rawText);
+            } catch {
+              errorDetail = rawText;
+            }
+          } catch {
+            errorDetail = "";
+          }
+
+          if (/youtube|disabled|thumbnail/i.test(errorDetail)) {
+            clearTimers();
+            activeJobIdRef.current = null;
+            setJobId(null);
+            setBackendFilename(null);
+            setProgress(0);
+            setStatus("idle");
+            setShowPreviewMedia(false);
+            setThumbnailUrl(null);
+            setYoutubeVideoId(null);
+            setYoutubeDisabledMessage(
+              "⚠️ YouTube downloads are disabled. Head over to the Thumbnail Tool to grab the cover art!"
+            );
+            return;
+          }
+        }
         throw new Error(`HTTP ${response.status}`);
       }
 
@@ -328,6 +364,7 @@ export function MultiDownloader() {
       const text = await navigator.clipboard.readText();
       if (text) {
         setUrl(text.trim());
+        setYoutubeDisabledMessage(null);
         if (status === "ready") {
           setStatus("idle");
           setJobId(null);
@@ -351,6 +388,7 @@ export function MultiDownloader() {
     clearTimers();
     activeJobIdRef.current = null;
     setShowFriendlyError(false);
+    setYoutubeDisabledMessage(null);
     setJobId(null);
     setBackendFilename(null);
     setProgress(0);
@@ -369,6 +407,7 @@ export function MultiDownloader() {
     setUrl("");
     setSelectedType("video");
     setShowFriendlyError(false);
+    setYoutubeDisabledMessage(null);
     setJobId(null);
     setBackendFilename(null);
     setProgress(0);
@@ -493,20 +532,20 @@ export function MultiDownloader() {
         ) : (
           <div
             ref={cardRef}
-            className="bg-white rounded-[32px] border-2 border-[#0B0B14] shadow-[8px_8px_0px_#0B0B14] p-6 sm:p-10 mb-12"
+            className="bg-white border-2 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] p-6 sm:p-10 mb-12"
           >
             <div className="max-w-2xl mx-auto space-y-6">
               {/* Large URL Input */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-mono font-bold uppercase tracking-wider text-[#0B0B14]">
+                  <label className="text-xs font-mono font-bold uppercase tracking-wider text-black">
                     Media URL
                   </label>
                   <button
                     type="button"
                     onClick={handlePasteClipboard}
                     disabled={isBusy}
-                    className="px-3 py-1.5 bg-white text-[#0B0B14] text-xs font-black rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="px-3 py-1.5 bg-white text-black text-xs font-bold rounded-2xl border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <ClipboardPaste className="w-3.5 h-3.5 stroke-[2.5]" />
                     <span>Paste Link</span>
@@ -515,13 +554,14 @@ export function MultiDownloader() {
 
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                    <Link className="h-5 w-5 text-[#0B0B14] stroke-[2.5]" />
+                    <Link className="h-5 w-5 text-black stroke-[2.5]" />
                   </div>
                   <input
                     type="url"
                     value={url}
                     onChange={(e) => {
                       setUrl(e.target.value);
+                      setYoutubeDisabledMessage(null);
                       if (status === "ready") {
                         setStatus("idle");
                         setJobId(null);
@@ -530,14 +570,14 @@ export function MultiDownloader() {
                       }
                     }}
                     disabled={isBusy}
-                    placeholder="Paste YouTube, Instagram, TikTok, Vimeo, or Reddit URL..."
-                    className="block w-full pl-12 pr-20 py-4 bg-[#F8F9FA] border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] rounded-2xl text-[#0B0B14] font-bold text-sm sm:text-base placeholder-[#3B3D4D]/60 focus:bg-white focus:outline-none transition-all disabled:opacity-60"
+                    placeholder="Paste Instagram, TikTok, Vimeo, or Reddit URL..."
+                    className="bg-white border-2 border-black rounded-2xl p-4 pl-12 pr-20 w-full text-black font-bold text-sm sm:text-base placeholder-[#3B3D4D]/60 focus:outline-none focus:ring-2 focus:ring-black transition-all disabled:opacity-60"
                   />
                   {url && !isBusy && (
                     <button
                       type="button"
                       onClick={handleReset}
-                      className="absolute inset-y-0 right-3 my-auto h-8 px-3 bg-white text-[#0B0B14] text-xs font-black rounded-lg border-2 border-[#0B0B14] hover:bg-[#F8F9FA] cursor-pointer transition-colors"
+                      className="absolute inset-y-0 right-3 my-auto h-8 px-3 bg-white text-black text-xs font-bold rounded-xl border-2 border-black hover:bg-[#F8F9FA] cursor-pointer transition-colors"
                     >
                       Clear
                     </button>
@@ -545,16 +585,52 @@ export function MultiDownloader() {
                 </div>
               </div>
 
+              {/* Neo-Brutalist Alert when backend rejects YouTube with 400 */}
+              {youtubeDisabledMessage && (
+                <div
+                  role="alert"
+                  className="bg-[#FFF4B8] border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-black stroke-[2.5] shrink-0 mt-0.5" />
+                    <p className="text-sm sm:text-base font-bold text-black leading-snug">
+                      {youtubeDisabledMessage}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <RouterLink
+                      to={
+                        url.trim()
+                          ? `/tools/thumbnail?url=${encodeURIComponent(url.trim())}`
+                          : "/tools/thumbnail"
+                      }
+                      className="px-4 py-2.5 bg-[#D4FF4D] text-black font-bold text-xs sm:text-sm border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all whitespace-nowrap inline-flex items-center gap-1.5"
+                    >
+                      <ImageIcon className="w-4 h-4 stroke-[2.5]" />
+                      <span>Thumbnail Tool</span>
+                    </RouterLink>
+                    <button
+                      type="button"
+                      onClick={() => setYoutubeDisabledMessage(null)}
+                      aria-label="Dismiss alert"
+                      className="p-2.5 bg-white text-black font-bold border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all cursor-pointer"
+                    >
+                      <X className="w-4 h-4 stroke-[2.5]" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Simple Two-Button Toggle: Video / Audio (Default = Video) */}
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => handleTypeSelect("video")}
-                  className={`py-3.5 px-4 rounded-2xl font-black text-base border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
+                  className={`py-3.5 px-4 rounded-2xl font-bold text-base border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
                     selectedType === "video"
-                      ? "bg-[#C8F751] text-[#0B0B14]"
-                      : "bg-white text-[#0B0B14]"
+                      ? "bg-[#D4FF4D] text-black"
+                      : "bg-white text-black"
                   }`}
                 >
                   <Video className="w-5 h-5 stroke-[2.5]" />
@@ -564,10 +640,10 @@ export function MultiDownloader() {
                   type="button"
                   disabled={isBusy}
                   onClick={() => handleTypeSelect("audio")}
-                  className={`py-3.5 px-4 rounded-2xl font-black text-base border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
+                  className={`py-3.5 px-4 rounded-2xl font-bold text-base border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 ${
                     selectedType === "audio"
-                      ? "bg-[#C8F751] text-[#0B0B14]"
-                      : "bg-white text-[#0B0B14]"
+                      ? "bg-[#D4FF4D] text-black"
+                      : "bg-white text-black"
                   }`}
                 >
                   <Music className="w-5 h-5 stroke-[2.5]" />
@@ -575,12 +651,12 @@ export function MultiDownloader() {
                 </button>
               </div>
 
-              {/* Big Lime Fetch Button */}
+              {/* Big Primary Fetch Button */}
               {status === "idle" && url.trim() && (
                 <button
                   type="button"
                   onClick={handleFetch}
-                  className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                  className="w-full py-4 px-6 bg-[#D4FF4D] text-black font-bold text-lg border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center justify-center gap-3 cursor-pointer"
                 >
                   <Download className="w-5 h-5 stroke-[2.5]" />
                   <span>Fetch</span>
@@ -748,7 +824,7 @@ export function MultiDownloader() {
                           target="_blank"
                           rel="noopener noreferrer"
                           download={backendFilename || ""}
-                          className="w-full py-4 px-6 rounded-2xl font-black text-lg border-2 border-[#0B0B14] bg-[#C8F751] text-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                          className="w-full py-4 px-6 bg-[#D4FF4D] text-black font-bold text-lg border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center justify-center gap-3 cursor-pointer"
                         >
                           <Download className="w-6 h-6 stroke-[2.5]" />
                           <span>Download Ready</span>
@@ -762,7 +838,7 @@ export function MultiDownloader() {
                     <button
                       type="button"
                       onClick={handleCopyLink}
-                      className="flex-1 py-3 px-4 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      className="flex-1 py-3 px-4 bg-white text-black font-bold text-xs rounded-2xl border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {copiedLink ? (
                         <Check className="w-4 h-4 text-emerald-600 stroke-[2.5]" />
@@ -774,7 +850,7 @@ export function MultiDownloader() {
                     <button
                       type="button"
                       onClick={handleReset}
-                      className="flex-1 py-3 px-4 bg-white text-[#0B0B14] font-black text-xs rounded-xl border-2 border-[#0B0B14] shadow-[4px_4px_0px_#0B0B14] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_#0B0B14] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      className="flex-1 py-3 px-4 bg-white text-black font-bold text-xs rounded-2xl border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-[0px_0px_0px_0px_rgba(0,0,0,1)] transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4 stroke-[2.5]" />
                       <span>Download Another</span>

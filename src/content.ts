@@ -160,6 +160,20 @@ export const siteContent = {
       buttonText: "Launch Tool",
       iconType: "send",
     },
+    {
+      id: "thumbnail-tool",
+      number: "05",
+      name: "Thumbnail Grabber",
+      description: "Extract HD YouTube thumbnails instantly and launch the studio editor.",
+      featureDescription: "Grab maximum-resolution cover art from any YouTube video URL in one click, download HD JPG files, or jump straight into the Thumbnail Editor.",
+      color: "pink",
+      textColor: "ink",
+      isHot: true,
+      colSpan: 1,
+      path: "/tools/thumbnail",
+      buttonText: "Launch Tool",
+      iconType: "image",
+    },
   ] as ToolItem[],
 
   features: {
@@ -276,6 +290,7 @@ export const siteContent = {
         title: "Tools & Viral Effects",
         links: [
           { name: "Multi Downloader", path: "/tools/multi-downloader" },
+          { name: "Thumbnail Grabber", path: "/tools/thumbnail" },
           { name: "Background Remover", path: "/tools/bg-remover" },
           { name: "Newspaper Match Cut", path: "/tools/newspaper-match" },
           { name: "Flight Map", path: "/tools/flight-map" },
