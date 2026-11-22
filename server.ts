@@ -265,6 +265,144 @@ app.get(["/api/proxy-thumbnail", "/api/thumbnail-image"], async (req, res) => {
   }
 });
 
+// 0.07 Proxy /segment -> FASTAPI /segment (returns PNG mask)
+app.post("/api/segment", upload.none(), async (req, res) => {
+  try {
+    const form = new FormData();
+    if (req.body?.url) form.append("url", String(req.body.url));
+    if (req.body?.x !== undefined) form.append("x", String(req.body.x));
+    if (req.body?.y !== undefined) form.append("y", String(req.body.y));
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/segment`, form, {
+      headers: form.getHeaders(),
+      responseType: "stream",
+      timeout: 60000,
+    });
+    res.setHeader("Content-Type", response.headers["content-type"] ? String(response.headers["content-type"]) : "image/png");
+    pipeStreamSafely(response.data, res);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    let detail = err.message || "Segmentation failed";
+    if (err.response?.data && typeof err.response.data.pipe === "function") {
+      try {
+        const chunks: any[] = [];
+        for await (const chunk of err.response.data) chunks.push(chunk);
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          const json = JSON.parse(text);
+          detail = json.detail || json.error || json.message || text;
+        } catch {
+          detail = text || detail;
+        }
+      } catch { /* ignore */ }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
+// 0.08 Proxy /swap -> FASTAPI /swap (returns final PNG)
+app.post("/api/swap", (req, res, next) => {
+  upload.any()(req, res, (err) => {
+    if (err) return res.status(400).json({ detail: err.message });
+    next();
+  });
+}, async (req, res) => {
+  try {
+    const files = req.files as Express.Multer.File[] | undefined;
+    const replacement = files && files.length > 0 ? files[0] : (req as any).file;
+    if (!replacement) {
+      return res.status(400).json({ detail: "Missing replacement photo." });
+    }
+
+    const form = new FormData();
+    if (req.body?.url) form.append("url", String(req.body.url));
+    if (req.body?.x !== undefined) form.append("x", String(req.body.x));
+    if (req.body?.y !== undefined) form.append("y", String(req.body.y));
+    if (req.body?.mode) form.append("mode", String(req.body.mode));
+    form.append("replacement", replacement.buffer, {
+      filename: replacement.originalname || "replacement.png",
+      contentType: replacement.mimetype || "image/png",
+    });
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/swap`, form, {
+      headers: form.getHeaders(),
+      responseType: "stream",
+      timeout: 120000,
+    });
+    res.setHeader("Content-Type", response.headers["content-type"] ? String(response.headers["content-type"]) : "image/png");
+    pipeStreamSafely(response.data, res);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    let detail = err.message || "Swap failed";
+    if (err.response?.data && typeof err.response.data.pipe === "function") {
+      try {
+        const chunks: any[] = [];
+        for await (const chunk of err.response.data) chunks.push(chunk);
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          const json = JSON.parse(text);
+          detail = json.detail || json.error || json.message || text;
+        } catch {
+          detail = text || detail;
+        }
+      } catch { /* ignore */ }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
+// 0.09 Proxy /detect-text -> FASTAPI /detect-text
+app.post("/api/detect-text", upload.none(), async (req, res) => {
+  try {
+    const form = new FormData();
+    if (req.body?.url) form.append("url", String(req.body.url));
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/detect-text`, form, {
+      headers: form.getHeaders(),
+      timeout: 60000,
+    });
+    res.json(response.data);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    const data = err.response?.data || { detail: err.message || "Text detection failed" };
+    res.status(status).json(data);
+  }
+});
+
+// 0.10 Proxy /erase-text -> FASTAPI /erase-text (returns cleaned PNG)
+app.post("/api/erase-text", upload.none(), async (req, res) => {
+  try {
+    const form = new FormData();
+    if (req.body?.url) form.append("url", String(req.body.url));
+    if (req.body?.boxes) form.append("boxes", String(req.body.boxes));
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/erase-text`, form, {
+      headers: form.getHeaders(),
+      responseType: "stream",
+      timeout: 90000,
+    });
+    res.setHeader("Content-Type", response.headers["content-type"] ? String(response.headers["content-type"]) : "image/png");
+    pipeStreamSafely(response.data, res);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    let detail = err.message || "Erase text failed";
+    if (err.response?.data && typeof err.response.data.pipe === "function") {
+      try {
+        const chunks: any[] = [];
+        for await (const chunk of err.response.data) chunks.push(chunk);
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          const json = JSON.parse(text);
+          detail = json.detail || json.error || json.message || text;
+        } catch {
+          detail = text || detail;
+        }
+      } catch { /* ignore */ }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
 // 0.1 Download prepared job endpoint
 app.get("/api/download/:jobId", async (req, res) => {
   try {
