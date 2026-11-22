@@ -1,9 +1,21 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Link as RouterLink, useLocation, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Download, RotateCcw, Type, SlidersHorizontal } from "lucide-react";
+import {
+  ArrowLeft,
+  Download,
+  RotateCcw,
+  Type,
+  SlidersHorizontal,
+  Loader2,
+  AlertTriangle,
+} from "lucide-react";
 import { Badge } from "@/components/common/Badge";
+
+const API_BASE =
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_URL ||
+  "https://api.xero-backnode1.de5.net";
 
 interface LocationState {
   thumbnail?: string;
@@ -28,87 +40,124 @@ export function ThumbnailEditor() {
   const [contrast, setContrast] = useState<number>(105);
   const [saturate, setSaturate] = useState<number>(110);
   const [exporting, setExporting] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const loadedImageRef = useRef<HTMLImageElement | null>(null);
   const [imageReady, setImageReady] = useState<boolean>(false);
 
+  const drawToCanvas = useCallback(
+    (img: HTMLImageElement) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      canvas.width = 1280;
+      canvas.height = 720;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      ctx.filter = "none";
+
+      if (headline.trim()) {
+        const grad = ctx.createLinearGradient(0, canvas.height * 0.55, 0, canvas.height);
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(1, "rgba(0,0,0,0.82)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, canvas.height * 0.5, canvas.width, canvas.height * 0.5);
+
+        ctx.font = "900 72px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.lineWidth = 14;
+        ctx.strokeStyle = "#000000";
+        ctx.strokeText(headline.trim(), canvas.width / 2, canvas.height - 52, canvas.width - 120);
+        ctx.fillStyle = headlineColor;
+        ctx.fillText(headline.trim(), canvas.width / 2, canvas.height - 52, canvas.width - 120);
+      }
+    },
+    [brightness, contrast, saturate, headline, headlineColor]
+  );
+
   useEffect(() => {
     if (!sourceThumb) return;
     let active = true;
     setImageReady(false);
+    setLoadError(null);
+    loadedImageRef.current = null;
 
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
+    const encodedSource = encodeURIComponent(sourceThumb);
+    const hqFallbackThumb =
+      vid && sourceThumb.includes("maxresdefault.jpg")
+        ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
+        : null;
+
+    const candidateUrls = [
+      `${API_BASE}/proxy-thumbnail?url=${encodedSource}`,
+      `/api/proxy-thumbnail?url=${encodedSource}`,
+      ...(hqFallbackThumb
+        ? [
+            `${API_BASE}/proxy-thumbnail?url=${encodeURIComponent(hqFallbackThumb)}`,
+            `/api/proxy-thumbnail?url=${encodeURIComponent(hqFallbackThumb)}`,
+          ]
+        : []),
+    ];
+
+    const loadWithIndex = (index: number) => {
       if (!active) return;
-      loadedImageRef.current = img;
-      setImageReady(true);
-    };
-    img.onerror = () => {
-      // Fallback to proxy URL if direct CORS image fails canvas taint check
-      const proxyImg = new Image();
-      proxyImg.crossOrigin = "anonymous";
-      proxyImg.onload = () => {
+      if (index >= candidateUrls.length) {
+        setLoadError("Unable to load thumbnail into the canvas. Please try again.");
+        return;
+      }
+
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
         if (!active) return;
-        loadedImageRef.current = proxyImg;
+        loadedImageRef.current = img;
         setImageReady(true);
+        setLoadError(null);
+        drawToCanvas(img);
       };
-      proxyImg.src = `/api/thumbnail-image?url=${encodeURIComponent(sourceThumb)}`;
+      img.onerror = () => {
+        if (!active) return;
+        loadWithIndex(index + 1);
+      };
+      img.src = candidateUrls[index];
     };
-    img.src = `/api/thumbnail-image?url=${encodeURIComponent(sourceThumb)}`;
+
+    loadWithIndex(0);
 
     return () => {
       active = false;
     };
-  }, [sourceThumb]);
+  }, [sourceThumb, vid]);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
     const img = loadedImageRef.current;
-    if (!canvas || !img || !imageReady) return;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    canvas.width = 1280;
-    canvas.height = 720;
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`;
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    ctx.filter = "none";
-
-    if (headline.trim()) {
-      const grad = ctx.createLinearGradient(0, canvas.height * 0.55, 0, canvas.height);
-      grad.addColorStop(0, "rgba(0,0,0,0)");
-      grad.addColorStop(1, "rgba(0,0,0,0.82)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, canvas.height * 0.5, canvas.width, canvas.height * 0.5);
-
-      ctx.font = "900 72px system-ui, -apple-system, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.lineWidth = 14;
-      ctx.strokeStyle = "#000000";
-      ctx.strokeText(headline.trim(), canvas.width / 2, canvas.height - 52, canvas.width - 120);
-      ctx.fillStyle = headlineColor;
-      ctx.fillText(headline.trim(), canvas.width / 2, canvas.height - 52, canvas.width - 120);
-    }
-  }, [imageReady, headline, headlineColor, brightness, contrast, saturate]);
+    if (!img || !imageReady) return;
+    drawToCanvas(img);
+  }, [imageReady, drawToCanvas]);
 
   const handleExport = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !imageReady) return;
     setExporting(true);
+    setLoadError(null);
     try {
       const dataUrl = canvas.toDataURL("image/png");
       const a = document.createElement("a");
+      a.style.display = "none";
       a.href = dataUrl;
       a.download = `${vid || "thumbnail"}-edited.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+    } catch {
+      setLoadError("Unable to export image. Please reload the thumbnail via the proxy.");
     } finally {
       setExporting(false);
     }
@@ -164,12 +213,28 @@ export function ThumbnailEditor() {
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              <div className="lg:col-span-7">
-                <div className="w-full aspect-video rounded-2xl overflow-hidden border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] bg-black flex items-center justify-center">
+              <div className="lg:col-span-7 space-y-4">
+                <div className="relative w-full aspect-video rounded-2xl overflow-hidden border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] bg-black flex items-center justify-center">
                   <canvas
                     ref={canvasRef}
-                    className="w-full h-full object-contain block"
+                    className={`w-full h-full object-contain block ${
+                      imageReady ? "opacity-100" : "opacity-0"
+                    }`}
                   />
+                  {!imageReady && !loadError && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-white p-6 text-center">
+                      <Loader2 className="w-8 h-8 text-[#D4FF4D] animate-spin stroke-[2.5]" />
+                      <span className="text-sm font-bold">
+                        Loading HD thumbnail into canvas...
+                      </span>
+                    </div>
+                  )}
+                  {loadError && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-white p-6 text-center bg-black">
+                      <AlertTriangle className="w-8 h-8 text-[#D4FF4D] stroke-[2.5]" />
+                      <span className="text-sm font-bold max-w-sm">{loadError}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 

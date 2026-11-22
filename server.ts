@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 dotenv.config();
 
 import express from "express";
+import http from "http";
 import path from "path";
 import multer from "multer";
 import { createServer as createViteServer } from "vite";
@@ -16,7 +17,24 @@ dns.setDefaultResultOrder("ipv4first");
 
 // Initialize express app
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+
+function pipeStreamSafely(stream: NodeJS.ReadableStream & { destroy?: () => void }, res: express.Response) {
+  stream.on("error", (err) => {
+    console.error("[Proxy Stream Error]:", err?.message || err);
+    if (!res.headersSent) {
+      res.status(502).json({ error: "Upstream stream failed" });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+  res.on("close", () => {
+    if (typeof stream.destroy === "function") {
+      stream.destroy();
+    }
+  });
+  stream.pipe(res);
+}
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -198,7 +216,7 @@ app.post("/api/thumbnail", upload.none(), async (req, res) => {
 });
 
 // 0.06 Safe public thumbnail image proxy for HD downloads and canvas editing
-app.get("/api/thumbnail-image", async (req, res) => {
+app.get(["/api/proxy-thumbnail", "/api/thumbnail-image"], async (req, res) => {
   try {
     const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
     if (!rawUrl) {
@@ -237,9 +255,10 @@ app.get("/api/thumbnail-image", async (req, res) => {
     const contentType = response.headers["content-type"]
       ? String(response.headers["content-type"])
       : "image/jpeg";
+    res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", "public, max-age=3600");
-    response.data.pipe(res);
+    pipeStreamSafely(response.data, res);
   } catch (err: any) {
     const status = err.response?.status || 502;
     res.status(status).json({ error: "Failed to fetch thumbnail image" });
@@ -264,7 +283,7 @@ app.get("/api/download/:jobId", async (req, res) => {
     if (response.headers["content-disposition"]) {
       res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
     }
-    response.data.pipe(res);
+    pipeStreamSafely(response.data, res);
   } catch (err: any) {
     const status = err.response?.status || (err.code === "ECONNABORTED" ? 408 : 500);
     res.status(status).json({
@@ -342,7 +361,7 @@ app.post("/api/download", upload.none(), async (req, res) => {
       "Content-Disposition, Content-Type, X-Video-Title, X-Video-Thumbnail, X-Video-Duration, X-Video-Uploader"
     );
 
-    response.data.pipe(res);
+    pipeStreamSafely(response.data, res);
   } catch (err: any) {
     const status = err.response?.status || (err.code === "ECONNABORTED" ? 504 : 500);
     let detail = err.message;
@@ -417,7 +436,7 @@ app.post("/api/remove-bg", (req, res, next) => {
     if (response.headers["content-disposition"]) {
       res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
     }
-    response.data.pipe(res);
+    pipeStreamSafely(response.data, res);
   } catch (err: any) {
     const status = err.response?.status || 500;
     let detail = err.message;
@@ -472,7 +491,7 @@ app.post("/api/upscale", (req, res, next) => {
     if (response.headers["content-disposition"]) {
       res.setHeader("Content-Disposition", String(response.headers["content-disposition"]));
     }
-    response.data.pipe(res);
+    pipeStreamSafely(response.data, res);
   } catch (err: any) {
     const status = err.response?.status || 500;
     let detail = err.message;
@@ -585,7 +604,7 @@ app.post("/api/multi-download", async (req, res) => {
         }
 
         // Pipe the stream to response
-        response.data.pipe(res);
+        pipeStreamSafely(response.data, res);
         return;
       } catch (err: any) {
         let errDetails = err.message;
@@ -640,7 +659,7 @@ app.post("/api/multi-download", async (req, res) => {
             const extension = downloadType === "audio" ? "mp3" : "mp4";
             res.setHeader("Content-Disposition", `attachment; filename="download.${extension}"`);
           }
-          response.data.pipe(res);
+          pipeStreamSafely(response.data, res);
           return;
         }
       } catch (err: any) {
@@ -735,23 +754,39 @@ app.post("/api/remove-bg", upload.single("image"), async (req, res) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : { server: httpServer },
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get("*", (req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.on("error", (err) => {
+    console.error("HTTP server error:", err);
+  });
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
   });
 }
 
-startServer();
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Promise Rejection:", reason);
+});
+
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});

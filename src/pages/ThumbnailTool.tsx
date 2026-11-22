@@ -161,54 +161,56 @@ export function ThumbnailTool() {
   const handleDownloadHd = async () => {
     if (!result?.thumbnail) return;
     setDownloadingHd(true);
+    setError(null);
     const filename = `${sanitizeFilename(result.title || result.video_id || "thumbnail")}-hd.jpg`;
+    const encodedThumb = encodeURIComponent(result.thumbnail);
 
-    const triggerAnchorDownload = (href: string, downloadName?: string) => {
+    const triggerBlobDownload = (blob: Blob) => {
+      const objectUrl = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = href;
-      if (downloadName) {
-        a.download = downloadName;
-      } else {
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-      }
+      a.style.display = "none";
+      a.href = objectUrl;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
     };
 
     try {
-      // Try proxy endpoint first to bypass cross-origin download restrictions cleanly
-      const proxyRes = await fetch(
-        `/api/thumbnail-image?url=${encodeURIComponent(result.thumbnail)}`
-      );
-      if (proxyRes.ok) {
-        const blob = await proxyRes.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        triggerAnchorDownload(objectUrl, filename);
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-        return;
-      }
-    } catch {
-      // Continue to direct fetch fallback
-    }
+      let response: Response | null = null;
 
-    try {
-      const directRes = await fetch(result.thumbnail);
-      if (directRes.ok) {
-        const blob = await directRes.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        triggerAnchorDownload(objectUrl, filename);
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-        return;
+      try {
+        const directProxyRes = await fetch(`${API_BASE}/proxy-thumbnail?url=${encodedThumb}`);
+        if (directProxyRes.ok) {
+          response = directProxyRes;
+        }
+      } catch {
+        // Fallback to local Express proxy if direct backend call fails
       }
-    } catch {
-      // CORS blocked direct fetch; fall back to opening image URL in a new tab
+
+      if (!response) {
+        const localProxyRes = await fetch(`/api/proxy-thumbnail?url=${encodedThumb}`);
+        if (localProxyRes.ok) {
+          response = localProxyRes;
+        }
+      }
+
+      if (!response || !response.ok) {
+        throw new Error("Failed to download HD thumbnail from proxy server.");
+      }
+
+      const blob = await response.blob();
+      triggerBlobDownload(blob);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to download HD thumbnail right now. Please try again."
+      );
     } finally {
       setDownloadingHd(false);
     }
-
-    triggerAnchorDownload(result.thumbnail);
   };
 
   const resolvedEditUrl =
@@ -361,14 +363,23 @@ export function ThumbnailTool() {
                       alt={result.title || "Extracted YouTube Thumbnail"}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
-                      onError={() => setImageLoadFailed(true)}
+                      onError={(e) => {
+                        const imgEl = e.currentTarget;
+                        const proxySrc = `${API_BASE}/proxy-thumbnail?url=${encodeURIComponent(result.thumbnail)}`;
+                        if (!imgEl.dataset.triedProxy) {
+                          imgEl.dataset.triedProxy = "true";
+                          imgEl.src = proxySrc;
+                        } else {
+                          setImageLoadFailed(true);
+                        }
+                      }}
                     />
                   ) : (
                     <div className="flex flex-col items-center justify-center text-white p-6 text-center gap-2">
                       <ImageIcon className="w-10 h-10 text-[#D4FF4D] stroke-[2.5]" />
                       <p className="text-sm font-bold">{result.title}</p>
                       <span className="text-xs font-mono text-white/75">
-                        Preview blocked by host · Use Download HD below
+                        Preview unavailable · Use Download HD below
                       </span>
                     </div>
                   )}
