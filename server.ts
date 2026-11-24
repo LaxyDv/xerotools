@@ -403,6 +403,30 @@ app.post("/api/erase-text", upload.none(), async (req, res) => {
   }
 });
 
+// 0.105 Proxy /test-key -> FASTAPI /test-key
+app.post("/api/test-key", async (req, res) => {
+  try {
+    const forwardHeaders: Record<string, string> = {};
+    const geminiKey = req.headers["x-gemini-key"];
+    if (typeof geminiKey === "string" && geminiKey.trim()) {
+      forwardHeaders["x-gemini-key"] = geminiKey.trim();
+    }
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/test-key`, null, {
+      headers: forwardHeaders,
+      timeout: 20000,
+    });
+    res.json(response.data);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    const data = err.response?.data || {
+      valid: false,
+      reason: err.message || "Unable to verify Gemini key",
+    };
+    res.status(status).json(data);
+  }
+});
+
 // 0.11 Proxy /identify-click -> FASTAPI /identify-click
 app.post("/api/identify-click", upload.none(), async (req, res) => {
   try {

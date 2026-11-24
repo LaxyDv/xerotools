@@ -66,8 +66,18 @@ function getStoredGeminiKey(): string {
   }
 }
 
-function isValidGeminiKey(key: string): boolean {
-  return key.trim().startsWith("AIza");
+function isNonEmptyKey(key: string): boolean {
+  return key.trim().length > 0;
+}
+
+interface TestKeyResult {
+  testedKey: string;
+  valid: boolean;
+  reason?: string;
+  vision?: string;
+  image?: string;
+  nano_banana?: boolean;
+  model_count?: number;
 }
 
 async function extractErrorDetail(res: Response): Promise<string> {
@@ -176,6 +186,9 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
   const [showKey, setShowKey] = useState<boolean>(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [keySavedBanner, setKeySavedBanner] = useState<boolean>(false);
+  const [testingKey, setTestingKey] = useState<boolean>(false);
+  const [testResult, setTestResult] = useState<TestKeyResult | null>(null);
+  const [verifiedKey, setVerifiedKey] = useState<string | null>(null);
 
   // Red Neo-Brutalist Error Toast
   const [toastError, setToastError] = useState<string | null>(null);
@@ -214,11 +227,103 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
     };
   }, []);
 
+  const runKeyTest = useCallback(async (keyToTest: string) => {
+    const trimmed = keyToTest.trim();
+    if (!trimmed) {
+      setTestResult({
+        testedKey: "",
+        valid: false,
+        reason: "Enter a Gemini API Key first.",
+      });
+      return;
+    }
+
+    setTestingKey(true);
+    try {
+      let res: Response | null = null;
+      try {
+        const directRes = await fetch(`${API_BASE}/test-key`, {
+          method: "POST",
+          headers: { "x-gemini-key": trimmed },
+        });
+        if (directRes.ok || directRes.status === 400 || directRes.status === 401 || directRes.status === 422) {
+          res = directRes;
+        }
+      } catch {
+        // Fallback to local Express proxy
+      }
+
+      if (!res) {
+        res = await fetch("/api/test-key", {
+          method: "POST",
+          headers: { "x-gemini-key": trimmed },
+        });
+      }
+
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data.valid !== "boolean") {
+        setTestResult({
+          testedKey: trimmed,
+          valid: false,
+          reason: `Unexpected response (HTTP ${res.status})`,
+        });
+        setVerifiedKey((prev) => (prev === trimmed ? null : prev));
+        return;
+      }
+
+      const nextResult: TestKeyResult = {
+        testedKey: trimmed,
+        valid: Boolean(data.valid),
+        reason: data.reason,
+        vision: data.vision,
+        image: data.image,
+        nano_banana: data.nano_banana,
+        model_count: data.model_count,
+      };
+      setTestResult(nextResult);
+
+      if (nextResult.valid) {
+        setVerifiedKey(trimmed);
+      } else {
+        setVerifiedKey((prev) => (prev === trimmed ? null : prev));
+      }
+    } catch (err: unknown) {
+      setTestResult({
+        testedKey: trimmed,
+        valid: false,
+        reason: err instanceof Error ? err.message : "Connection test failed",
+      });
+      setVerifiedKey((prev) => (prev === trimmed ? null : prev));
+    } finally {
+      setTestingKey(false);
+    }
+  }, []);
+
+  // Auto-run test on mount if a saved key already exists in localStorage
+  useEffect(() => {
+    const stored = getStoredGeminiKey().trim();
+    if (stored) {
+      runKeyTest(stored);
+    }
+  }, [runKeyTest]);
+
+  // Auto-run test when modal opens if a key is already saved in localStorage
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const stored = getStoredGeminiKey().trim();
+    if (stored) {
+      setDraftGeminiKey(stored);
+      runKeyTest(stored);
+    } else {
+      setTestResult(null);
+    }
+  }, [settingsOpen, runKeyTest]);
+
   const handleSaveKey = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draftGeminiKey.trim();
-    if (!isValidGeminiKey(trimmed)) {
-      setKeyError('Gemini API Key must start with "AIza".');
+    if (!isNonEmptyKey(trimmed)) {
+      setKeyError("Gemini API Key cannot be empty.");
       return;
     }
     try {
@@ -246,6 +351,8 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
     setGeminiKey("");
     setDraftGeminiKey("");
     setKeyError(null);
+    setTestResult(null);
+    setVerifiedKey(null);
   };
 
   // Canvas Click -> Calculate natural X/Y & call POST /identify-click in 'remove' mode
@@ -264,10 +371,10 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
     const x = Math.max(0, Math.min(natW, Math.round(((e.clientX - rect.left) / rect.width) * natW)));
     const y = Math.max(0, Math.min(natH, Math.round(((e.clientY - rect.top) / rect.height) * natH)));
 
-    const latestKey = getStoredGeminiKey();
+    const latestKey = getStoredGeminiKey().trim();
     setGeminiKey(latestKey);
-    if (!isValidGeminiKey(latestKey)) {
-      showToast('Add your Gemini API Key (starts with "AIza") first.');
+    if (!isNonEmptyKey(latestKey) || verifiedKey !== latestKey) {
+      showToast("Test your Gemini key first.");
       setDraftGeminiKey(latestKey);
       setSettingsOpen(true);
       return;
@@ -311,10 +418,10 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
     const promptText = chatInput.trim();
     if (!promptText || editing || !sourceThumb) return;
 
-    const latestKey = getStoredGeminiKey();
+    const latestKey = getStoredGeminiKey().trim();
     setGeminiKey(latestKey);
-    if (!isValidGeminiKey(latestKey)) {
-      showToast('Add your Gemini API Key (starts with "AIza") first.');
+    if (!isNonEmptyKey(latestKey) || verifiedKey !== latestKey) {
+      showToast("Test your Gemini key first.");
       setDraftGeminiKey(latestKey);
       setSettingsOpen(true);
       return;
@@ -465,7 +572,9 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
     }
   };
 
-  const hasValidKey = isValidGeminiKey(geminiKey);
+  const hasValidKey = isNonEmptyKey(geminiKey);
+  const isSavedKeyVerified = Boolean(geminiKey.trim() && verifiedKey === geminiKey.trim());
+  const actionDisabledTooltip = isSavedKeyVerified ? undefined : "Test your Gemini key first";
   const filterStyle = `brightness(${adjustments.brightness}%) contrast(${adjustments.contrast}%) saturate(${adjustments.saturation}%)`;
 
   return (
@@ -543,7 +652,7 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
                       setDraftGeminiKey(e.target.value);
                       if (keyError) setKeyError(null);
                     }}
-                    placeholder="AIza..."
+                    placeholder="Paste your Gemini API key..."
                     className="bg-white border-2 border-black rounded-xl p-3 pr-11 w-full focus:outline-none focus:ring-2 focus:ring-black font-bold text-sm"
                   />
                   <button
@@ -560,9 +669,35 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
                   </button>
                 </div>
                 {keyError && <p className="text-xs font-bold text-red-600">{keyError}</p>}
+
+                {/* Live Key Test Status Pill */}
+                {testingKey && (
+                  <div className="inline-flex items-center gap-1.5 bg-[#F8F9FA] text-black text-xs font-bold border-2 border-black rounded-full px-3 py-1 mt-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[2.5]" />
+                    <span>Testing connection...</span>
+                  </div>
+                )}
+                {!testingKey && testResult && (
+                  <div
+                    className={`inline-flex items-center gap-1.5 text-xs font-bold border-2 border-black rounded-full px-3 py-1 mt-1 ${
+                      testResult.valid
+                        ? "bg-emerald-200 text-black"
+                        : "bg-red-200 text-red-900"
+                    }`}
+                  >
+                    {testResult.valid ? (
+                      <span>
+                        ✓ Valid — {testResult.vision || "Gemini"}{" "}
+                        {testResult.nano_banana ? "+ 🍌 Nano Banana" : "+ ✂️ local erase"}
+                      </span>
+                    ) : (
+                      <span>✗ {testResult.reason || "Invalid key"}</span>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={handleClearKey}
@@ -570,13 +705,23 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
                 >
                   Clear
                 </button>
-                <button
-                  type="submit"
-                  className="bg-[#D4FF4D] text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all active:translate-x-[4px] active:translate-y-[4px] px-5 py-2.5 text-sm inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Check className="w-4 h-4 stroke-[2.5]" />
-                  <span>{keySavedBanner ? "Saved!" : "Save Key"}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => runKeyTest(draftGeminiKey)}
+                    disabled={testingKey || !draftGeminiKey.trim()}
+                    className="bg-white text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all px-4 py-2.5 text-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <span>⚡ Test Connection</span>
+                  </button>
+                  <button
+                    type="submit"
+                    className="bg-[#D4FF4D] text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all active:translate-x-[4px] active:translate-y-[4px] px-5 py-2.5 text-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Check className="w-4 h-4 stroke-[2.5]" />
+                    <span>{keySavedBanner ? "Saved!" : "Save Key"}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -636,7 +781,9 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
                   <button
                     type="button"
                     onClick={() => setMode("remove")}
-                    className={`px-3 py-2.5 text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    disabled={!isSavedKeyVerified}
+                    title={actionDisabledTooltip}
+                    className={`px-3 py-2.5 text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                       mode === "remove"
                         ? "bg-[#D4FF4D] text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all active:translate-x-[4px] active:translate-y-[4px]"
                         : "bg-white text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all"
@@ -652,7 +799,9 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
                       setMode("edit");
                       setSelectedObject(null);
                     }}
-                    className={`px-3 py-2.5 text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    disabled={!isSavedKeyVerified}
+                    title={actionDisabledTooltip}
+                    className={`px-3 py-2.5 text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                       mode === "edit"
                         ? "bg-[#D4FF4D] text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all active:translate-x-[4px] active:translate-y-[4px]"
                         : "bg-white text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all"
@@ -883,21 +1032,27 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
                     <button
                       type="button"
                       onClick={() => handleQuickAction("remove")}
-                      className="bg-white text-black font-bold text-xs border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all px-3 py-1.5 cursor-pointer whitespace-nowrap"
+                      disabled={!isSavedKeyVerified}
+                      title={actionDisabledTooltip}
+                      className="bg-white text-black font-bold text-xs border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all px-3 py-1.5 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       Remove object
                     </button>
                     <button
                       type="button"
                       onClick={() => handleQuickAction("edit")}
-                      className="bg-white text-black font-bold text-xs border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all px-3 py-1.5 cursor-pointer whitespace-nowrap"
+                      disabled={!isSavedKeyVerified}
+                      title={actionDisabledTooltip}
+                      className="bg-white text-black font-bold text-xs border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all px-3 py-1.5 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       Change text
                     </button>
                     <button
                       type="button"
                       onClick={() => handleQuickAction("swap")}
-                      className="bg-white text-black font-bold text-xs border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all px-3 py-1.5 cursor-pointer whitespace-nowrap"
+                      disabled={!isSavedKeyVerified}
+                      title={actionDisabledTooltip}
+                      className="bg-white text-black font-bold text-xs border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all px-3 py-1.5 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       Swap face
                     </button>
@@ -964,8 +1119,9 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
 
                     <button
                       type="submit"
-                      disabled={editing || !chatInput.trim() || !imageLoaded}
-                      className="bg-[#D4FF4D] text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all active:translate-x-[4px] active:translate-y-[4px] px-4 py-3 text-sm inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                      disabled={editing || !chatInput.trim() || !imageLoaded || !isSavedKeyVerified}
+                      title={actionDisabledTooltip}
+                      className="bg-[#D4FF4D] text-black font-bold border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none transition-all active:translate-x-[4px] active:translate-y-[4px] px-4 py-3 text-sm inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {editing ? (
                         <Loader2 className="w-4 h-4 animate-spin stroke-[2.5]" />
