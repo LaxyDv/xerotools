@@ -403,6 +403,148 @@ app.post("/api/erase-text", upload.none(), async (req, res) => {
   }
 });
 
+// 0.11 Proxy /identify-click -> FASTAPI /identify-click
+app.post("/api/identify-click", upload.none(), async (req, res) => {
+  try {
+    const imageUrl = req.body?.image_url || req.body?.url;
+    const x = req.body?.x;
+    const y = req.body?.y;
+
+    if (!imageUrl || typeof imageUrl !== "string") {
+      return res.status(400).json({ detail: "Missing required 'image_url' parameter." });
+    }
+    try {
+      const parsed = new URL(imageUrl.trim());
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return res.status(400).json({ detail: "Invalid image_url protocol." });
+      }
+    } catch {
+      return res.status(400).json({ detail: "Invalid image_url format." });
+    }
+
+    const form = new FormData();
+    form.append("image_url", imageUrl.trim());
+    if (x !== undefined) form.append("x", String(Math.round(Number(x))));
+    if (y !== undefined) form.append("y", String(Math.round(Number(y))));
+
+    const forwardHeaders: Record<string, string> = { ...form.getHeaders() };
+    const geminiKey = req.headers["x-gemini-key"];
+    if (typeof geminiKey === "string" && geminiKey.trim()) {
+      forwardHeaders["x-gemini-key"] = geminiKey.trim();
+    }
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/identify-click`, form, {
+      headers: forwardHeaders,
+      timeout: 45000,
+    });
+    res.json(response.data);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    const data = err.response?.data || { detail: err.message || "Click identification failed" };
+    res.status(status).json(data);
+  }
+});
+
+// 0.12 Proxy /ai-edit (and /ai-command) -> FASTAPI /ai-edit with BYOK headers
+app.post(["/api/ai-edit", "/api/ai-command"], (req, res, next) => {
+  upload.any()(req, res, (err) => {
+    if (err) return res.status(400).json({ detail: err.message });
+    next();
+  });
+}, async (req, res) => {
+  try {
+    const rawMode = req.body?.mode ? String(req.body.mode).trim() : "";
+    const mode = rawMode === "edit" ? "edit_text" : rawMode;
+    const allowedModes = new Set(["remove", "edit_text", "swap"]);
+    if (!allowedModes.has(mode)) {
+      return res.status(400).json({ detail: "Invalid or missing edit mode. Expected 'remove', 'edit_text', or 'swap'." });
+    }
+
+    const imageUrl = req.body?.image_url || req.body?.url;
+    if (!imageUrl || typeof imageUrl !== "string") {
+      return res.status(400).json({ detail: "Missing required 'image_url' parameter." });
+    }
+
+    try {
+      const parsed = new URL(imageUrl.trim());
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return res.status(400).json({ detail: "Invalid image_url protocol." });
+      }
+    } catch {
+      return res.status(400).json({ detail: "Invalid image_url format." });
+    }
+
+    const form = new FormData();
+    form.append("image_url", imageUrl.trim());
+    form.append("url", imageUrl.trim());
+    form.append("mode", mode);
+    if (req.body?.prompt !== undefined) form.append("prompt", String(req.body.prompt));
+    if (req.body?.new_text !== undefined) form.append("new_text", String(req.body.new_text));
+    if (req.body?.x !== undefined) form.append("x", String(req.body.x));
+    if (req.body?.y !== undefined) form.append("y", String(req.body.y));
+
+    const files = req.files as Express.Multer.File[] | undefined;
+    const replacement = files && files.length > 0 ? files[0] : (req as any).file;
+    if (replacement) {
+      form.append("replacement", replacement.buffer, {
+        filename: replacement.originalname || "selfie.png",
+        contentType: replacement.mimetype || "image/png",
+      });
+    }
+
+    const forwardHeaders: Record<string, string> = { ...form.getHeaders() };
+    const byokHeaderNames = [
+      "x-gemini-key",
+      "x-openrouter-key",
+      "x-replicate-key",
+      "x-huggingface-key",
+    ] as const;
+
+    for (const h of byokHeaderNames) {
+      const val = req.headers[h];
+      if (typeof val === "string" && val.trim()) {
+        forwardHeaders[h] = val.trim();
+      }
+    }
+
+    const response = await axios.post(`${FASTAPI_BASE_URL}/ai-edit`, form, {
+      headers: forwardHeaders,
+      responseType: "stream",
+      timeout: 120000,
+    });
+
+    const contentType = response.headers["content-type"]
+      ? String(response.headers["content-type"])
+      : "image/png";
+    res.setHeader("Content-Type", contentType);
+    if (response.headers["x-text-box"]) {
+      res.setHeader("X-Text-Box", String(response.headers["x-text-box"]));
+    }
+    if (response.headers["x-text-style"]) {
+      res.setHeader("X-Text-Style", String(response.headers["x-text-style"]));
+    }
+    res.setHeader("Access-Control-Expose-Headers", "X-Text-Box, X-Text-Style");
+    pipeStreamSafely(response.data, res);
+  } catch (err: any) {
+    const status = err.response?.status || 502;
+    let detail = err.message || "AI edit failed";
+    if (err.response?.data && typeof err.response.data.pipe === "function") {
+      try {
+        const chunks: any[] = [];
+        for await (const chunk of err.response.data) chunks.push(chunk);
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          const json = JSON.parse(text);
+          detail = json.detail || json.error || json.message || text;
+        } catch {
+          detail = text || detail;
+        }
+      } catch { /* ignore */ }
+    }
+    res.status(status).json({ detail });
+  }
+});
+
 // 0.1 Download prepared job endpoint
 app.get("/api/download/:jobId", async (req, res) => {
   try {
