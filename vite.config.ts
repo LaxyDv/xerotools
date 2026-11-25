@@ -9,6 +9,9 @@ export default defineConfig(({mode}) => {
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(
+        env.NEXT_PUBLIC_API_URL || env.VITE_API_URL || 'https://api.xero-backnode1.de5.net'
+      ),
     },
     resolve: {
       alias: {

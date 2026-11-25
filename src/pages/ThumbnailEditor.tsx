@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 
 const API_BASE =
-  (typeof process !== "undefined" ? process.env?.NEXT_PUBLIC_API_URL : undefined) ||
+  (typeof process !== "undefined" ? process.env.NEXT_PUBLIC_API_URL : undefined) ||
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_URL ||
   "https://api.xero-backnode1.de5.net";
 
@@ -104,25 +104,7 @@ async function postBackendEndpoint(
     headers["x-gemini-key"] = geminiKey.trim();
   }
 
-  try {
-    const directRes = await fetch(`${API_BASE}/${endpoint}`, {
-      method: "POST",
-      headers,
-      body: formData,
-    });
-    if (
-      directRes.ok ||
-      directRes.status === 400 ||
-      directRes.status === 401 ||
-      directRes.status === 422
-    ) {
-      return directRes;
-    }
-  } catch {
-    // Fallback through same-origin Express proxy if direct request fails
-  }
-
-  return fetch(`/api/${endpoint}`, {
+  return fetch(`${API_BASE}/${endpoint}`, {
     method: "POST",
     headers,
     body: formData,
@@ -240,25 +222,10 @@ export function ThumbnailEditor({ videoId }: ThumbnailEditorProps = {}) {
 
     setTestingKey(true);
     try {
-      let res: Response | null = null;
-      try {
-        const directRes = await fetch(`${API_BASE}/test-key`, {
-          method: "POST",
-          headers: { "x-gemini-key": trimmed },
-        });
-        if (directRes.ok || directRes.status === 400 || directRes.status === 401 || directRes.status === 422) {
-          res = directRes;
-        }
-      } catch {
-        // Fallback to local Express proxy
-      }
-
-      if (!res) {
-        res = await fetch("/api/test-key", {
-          method: "POST",
-          headers: { "x-gemini-key": trimmed },
-        });
-      }
+      const res = await fetch(`${API_BASE}/test-key`, {
+        method: "POST",
+        headers: { "x-gemini-key": trimmed },
+      });
 
       const data = await res.json().catch(() => null);
       if (!data || typeof data.valid !== "boolean") {
